@@ -3,8 +3,9 @@ import { loadShaderSync } from './core/Shader.js';
 import { Camera } from './render/Camera.js';
 import { InputManager } from './input/InputManager.js';
 import { Player } from './player/Player.js';
-import { createGroundPlane, createCube, createTranslationMatrix } from './geometry/MeshGenerator.js';
+import { createGroundPlane, createCube, createTranslationMatrix, MeshData } from './geometry/MeshGenerator.js';
 import { mat4 } from 'wgpu-matrix';
+import { loadMesh, parseGLB } from './loader/GLTFLoader.js';
 
 // Terrain shader for 3D ground plane
 const terrainShaderSource = `
@@ -105,6 +106,57 @@ fn fragmentMain(input: VertexOutput) -> @location(0) vec4<f32> {
 }
 `;
 
+// Shader for external loaded meshes with vertex colors
+const externalMeshShaderSource = `
+struct CameraUniforms {
+    view: mat4x4<f32>,
+    projection: mat4x4<f32>,
+    _padding1: f32,
+    _padding2: f32,
+}
+
+struct MeshUniforms {
+    model: mat4x4<f32>,
+    baseColor: vec4<f32>,
+}
+
+@group(0) @binding(0) var<uniform> camera: CameraUniforms;
+@group(1) @binding(0) var<uniform> mesh: MeshUniforms;
+
+struct VertexOutput {
+    @builtin(position) position: vec4<f32>,
+    @location(0) normal: vec3<f32>,
+    @location(1) color: vec3<f32>,
+}
+
+@vertex
+fn vertexMain(
+    @location(0) position: vec3<f32>,
+    @location(1) normal: vec3<f32>,
+    @location(2) color: vec3<f32>
+) -> VertexOutput {
+    var output: VertexOutput;
+
+    let worldPos = mesh.model * vec4<f32>(position, 1.0);
+    let viewPos = camera.view * worldPos;
+    output.position = camera.projection * viewPos;
+    output.normal = normal;
+    output.color = color;
+
+    return output;
+}
+
+@fragment
+fn fragmentMain(input: VertexOutput) -> @location(0) vec4<f32> {
+    let lightDir = normalize(vec3<f32>(0.5, 1.0, 0.3));
+    let ambient = 0.4;
+    let diffuse = max(dot(normalize(input.normal), lightDir), 0.0) * 0.6;
+    let lighting = ambient + diffuse;
+    let finalColor = input.color * mesh.baseColor.rgb * lighting;
+    return vec4<f32>(finalColor, mesh.baseColor.a);
+}
+`;
+
 /**
  * Main Game Class - World with player movement
  */
@@ -135,13 +187,338 @@ class Game {
     private playerUniformsBuffer: GPUBuffer;
     private playerBindGroupLayout: GPUBindGroupLayout;
 
+    // External mesh pipeline
+    private externalMeshPipeline: GPURenderPipeline;
+    private externalMeshBindGroupLayout: GPUBindGroupLayout;
+
     private depthTexture: GPUTexture | null = null;
+
+    // Store loaded external meshes
+    private loadedMeshes: Map<string, { vertexBuffer: GPUBuffer; indexBuffer: GPUBuffer; indexCount: number }> = new Map();
 
     constructor() {
         this.webgpu = new WebGPU();
         this.camera = new Camera();
         this.input = new InputManager();
         this.player = new Player(0, 0.5, 0); // Player starts at origin, slightly elevated
+    }
+
+    /**
+     * Load an external 3D mesh file (GLTF or GLB) from URL
+     * Creates GPU buffers for the mesh and stores it for rendering
+     * @param url - URL to the mesh file
+     * @param name - Name to identify this mesh
+     * @param options - Optional parameters: color, position, rotation, scale
+     */
+    async loadExternalMesh(
+        url: string,
+        name: string,
+        options: {
+            color?: [number, number, number, number];
+            position?: [number, number, number];
+            rotation?: number;
+            scale?: number;
+        } = {}
+    ): Promise<void> {
+        try {
+            const meshes = await loadMesh(url);
+            if (meshes.length === 0) {
+                console.warn(`No meshes found in ${url}`);
+                return;
+            }
+
+            // Use the first mesh (can extend to support multiple meshes per file)
+            const mesh = meshes[0];
+
+            const vertexBuffer = this.device.createBuffer({
+                size: mesh.vertices.byteLength,
+                usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST,
+            });
+            this.device.queue.writeBuffer(vertexBuffer, 0, mesh.vertices);
+
+            const indexBuffer = this.device.createBuffer({
+                size: mesh.indices.byteLength,
+                usage: GPUBufferUsage.INDEX | GPUBufferUsage.COPY_DST,
+            });
+            this.device.queue.writeBuffer(indexBuffer, 0, mesh.indices);
+
+            this.loadedMeshes.set(name, {
+                vertexBuffer,
+                indexBuffer,
+                indexCount: mesh.indexCount
+            });
+
+            console.log(`Loaded mesh "${name}" with ${mesh.vertexCount} vertices and ${mesh.indexCount} indices`);
+        } catch (error) {
+            console.error(`Failed to load mesh from ${url}:`, error);
+            throw error;
+        }
+    }
+
+    /**
+     * Check if a mesh is loaded
+     */
+    hasMesh(name: string): boolean {
+        return this.loadedMeshes.has(name);
+    }
+
+    /**
+     * Get loaded mesh data
+     */
+    getMesh(name: string): { vertexBuffer: GPUBuffer; indexBuffer: GPUBuffer; indexCount: number } | undefined {
+        return this.loadedMeshes.get(name);
+    }
+
+    /**
+     * Draw an external loaded mesh in the render pass
+     * @param renderPass - The render pass to draw in
+     * @param meshName - Name of the loaded mesh
+     * @param spawnId - Unique ID for this spawned instance
+     * @param position - [x, y, z] position
+     * @param color - [r, g, b, a] color multiplier
+     * @param scale - Scale factor (default 1)
+     * @param rotationY - Rotation around Y axis in radians (default 0)
+     */
+    drawExternalMesh(
+        renderPass: GPURenderPassEncoder,
+        meshName: string,
+        spawnId: string,
+        position: [number, number, number],
+        color: [number, number, number, number] = [1, 1, 1, 1],
+        scale: number = 1,
+        rotationY: number = 0
+    ): void {
+        const mesh = this.loadedMeshes.get(meshName);
+        if (!mesh) {
+            console.warn(`Mesh "${meshName}" not found`);
+            return;
+        }
+
+        // Get or create uniform buffer for this spawned mesh
+        let meshUniformsBuffer = this.externalMeshUniforms.get(spawnId);
+        if (!meshUniformsBuffer) {
+            meshUniformsBuffer = this.device.createBuffer({
+                size: 128, // 64 for model + 16 for color + 48 padding
+                usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
+            });
+            this.externalMeshUniforms.set(spawnId, meshUniformsBuffer);
+        }
+
+        // Create model matrix
+        let modelMatrix = mat4.identity();
+        modelMatrix = mat4.translate(modelMatrix, position);
+        if (rotationY !== 0) {
+            modelMatrix = mat4.rotate(modelMatrix, [0, 1, 0], rotationY);
+        }
+        if (scale !== 1) {
+            modelMatrix = mat4.scale(modelMatrix, [scale, scale, scale]);
+        }
+
+        // Write mesh uniforms
+        const meshData = new Float32Array(32);
+        meshData.set(modelMatrix, 0);
+        meshData.set(color, 16);
+        this.device.queue.writeBuffer(meshUniformsBuffer, 0, meshData);
+
+        // Create bind group
+        const meshBindGroup = this.device.createBindGroup({
+            layout: this.externalMeshBindGroupLayout,
+            entries: [
+                { binding: 0, resource: { buffer: meshUniformsBuffer } }
+            ]
+        });
+
+        // Draw the mesh
+        renderPass.setPipeline(this.externalMeshPipeline);
+        renderPass.setBindGroup(0, this.cameraBindGroup);
+        renderPass.setBindGroup(1, meshBindGroup);
+        renderPass.setVertexBuffer(0, mesh.vertexBuffer);
+        renderPass.setIndexBuffer(mesh.indexBuffer, 'uint16');
+        renderPass.drawIndexed(mesh.indexCount);
+    }
+
+    /**
+     * Remove a loaded mesh from memory
+     */
+    unloadMesh(name: string): void {
+        // Remove any spawned instances using this mesh
+        this.spawnedMeshes = this.spawnedMeshes.filter(spawned => {
+            if (spawned.name === name) {
+                // Clean up uniform buffer
+                const buffer = this.externalMeshUniforms.get(spawned.spawnId);
+                if (buffer) {
+                    buffer.destroy();
+                    this.externalMeshUniforms.delete(spawned.spawnId);
+                }
+                return false; // Remove from array
+            }
+            return true; // Keep in array
+        });
+
+        // Remove the mesh itself
+        const mesh = this.loadedMeshes.get(name);
+        if (mesh) {
+            mesh.vertexBuffer.destroy();
+            mesh.indexBuffer.destroy();
+            this.loadedMeshes.delete(name);
+        }
+    }
+
+    /**
+     * Get list of all loaded mesh names
+     */
+    getLoadedMeshNames(): string[] {
+        return Array.from(this.loadedMeshes.keys());
+    }
+
+    /**
+     * Load mesh from file data (ArrayBuffer)
+     */
+    async loadMeshFromFileData(
+        data: ArrayBuffer,
+        name: string,
+        extension: 'glb' | 'gltf'
+    ): Promise<void> {
+        try {
+            let meshes: MeshData[];
+
+            if (extension === 'glb') {
+                meshes = parseGLB(data);
+            } else {
+                throw new Error('GLTF with external buffers not supported from file input. Use GLB format.');
+            }
+
+            if (meshes.length === 0) {
+                console.warn(`No meshes found in file`);
+                return;
+            }
+
+            // Use the first mesh
+            const mesh = meshes[0];
+
+            const vertexBuffer = this.device.createBuffer({
+                size: mesh.vertices.byteLength,
+                usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST,
+            });
+            this.device.queue.writeBuffer(vertexBuffer, 0, mesh.vertices);
+
+            const indexBuffer = this.device.createBuffer({
+                size: mesh.indices.byteLength,
+                usage: GPUBufferUsage.INDEX | GPUBufferUsage.COPY_DST,
+            });
+            this.device.queue.writeBuffer(indexBuffer, 0, mesh.indices);
+
+            this.loadedMeshes.set(name, {
+                vertexBuffer,
+                indexBuffer,
+                indexCount: mesh.indexCount
+            });
+
+            console.log(`Loaded mesh "${name}" with ${mesh.vertexCount} vertices and ${mesh.indexCount} indices`);
+        } catch (error) {
+            console.error(`Failed to load mesh:`, error);
+            throw error;
+        }
+    }
+
+    /**
+     * Update the mesh list UI
+     */
+    updateMeshListUI(): void {
+        const meshList = document.getElementById('mesh-list');
+        if (!meshList) return;
+
+        const names = this.getLoadedMeshNames();
+        if (names.length === 0) {
+            meshList.innerHTML = '<div style="font-size: 12px; color: #888;">No models loaded</div>';
+            return;
+        }
+
+        meshList.innerHTML = names.map(name => `
+            <div class="mesh-item">
+                <span class="mesh-name">${name}</span>
+                <div>
+                    <button class="mesh-btn spawn-btn" data-name="${name}">Spawn</button>
+                    <button class="mesh-btn" data-name="${name}">Remove</button>
+                </div>
+            </div>
+        `).join('');
+
+        // Add event listeners
+        meshList.querySelectorAll('.spawn-btn').forEach(btn => {
+            btn.addEventListener('click', (e) => {
+                e.stopPropagation();
+                const name = btn.getAttribute('data-name');
+                if (name) {
+                    this.spawnLoadedMesh(name);
+                }
+            });
+        });
+
+        meshList.querySelectorAll('.mesh-btn:not(.spawn-btn)').forEach(btn => {
+            btn.addEventListener('click', (e) => {
+                e.stopPropagation();
+                const name = btn.getAttribute('data-name');
+                if (name) {
+                    this.unloadMesh(name);
+                    this.updateMeshListUI();
+                }
+            });
+        });
+    }
+
+    // Store spawned meshes for rendering
+    private spawnedMeshes: Array<{ spawnId: string; name: string; position: [number, number, number]; color: [number, number, number, number]; scale: number; rotation: number }> = [];
+
+    // Uniform buffers for external meshes (one per spawned mesh)
+    private externalMeshUniforms: Map<string, GPUBuffer> = new Map();
+
+    // Next available ID for spawned meshes
+    private nextSpawnId: number = 0;
+
+    /**
+     * Spawn a loaded mesh in the scene
+     */
+    spawnLoadedMesh(name: string): void {
+        if (!this.hasMesh(name)) {
+            console.warn(`Mesh "${name}" not loaded`);
+            return;
+        }
+
+        const playerPos = this.player.getPosition();
+        // Spawn near player with random offset
+        const offset = 3;
+        const position: [number, number, number] = [
+            playerPos.x + (Math.random() - 0.5) * offset * 2,
+            0,
+            playerPos.z + (Math.random() - 0.5) * offset * 2
+        ];
+
+        const color: [number, number, number, number] = [
+            0.7 + Math.random() * 0.3,
+            0.7 + Math.random() * 0.3,
+            0.7 + Math.random() * 0.3,
+            1.0
+        ];
+
+        const scale = 0.05; // Even smaller scale for imported models
+        const rotation = Math.random() * Math.PI * 2;
+        const spawnId = `spawn_${this.nextSpawnId++}`;
+
+        this.spawnedMeshes.push({ spawnId, name, position, color, scale, rotation });
+        console.log(`Spawned mesh "${name}" at [${position.join(', ')}] with ID ${spawnId}`);
+    }
+
+    /**
+     * Clear all spawned meshes
+     */
+    clearSpawnedMeshes(): void {
+        // Destroy all uniform buffers
+        for (const buffer of this.externalMeshUniforms.values()) {
+            buffer.destroy();
+        }
+        this.externalMeshUniforms.clear();
+        this.spawnedMeshes = [];
     }
 
     async init(canvas: HTMLCanvasElement): Promise<void> {
@@ -167,6 +544,7 @@ class Game {
         // Load shaders
         const terrainShader = loadShaderSync(this.device, terrainShaderSource);
         const cubeShader = loadShaderSync(this.device, cubeShaderSource);
+        const externalMeshShader = loadShaderSync(this.device, externalMeshShaderSource);
 
         // Create terrain pipeline
         this.terrainBindGroupLayout = this.device.createBindGroupLayout({
@@ -239,6 +617,49 @@ class Game {
             },
             fragment: {
                 module: cubeShader.getModule(),
+                entryPoint: 'fragmentMain',
+                targets: [{ format: this.webgpu.presentationFormat }]
+            },
+            primitive: {
+                topology: 'triangle-list',
+                cullMode: 'back'
+            },
+            depthStencil: {
+                depthWriteEnabled: true,
+                depthCompare: 'less',
+                format: 'depth24plus'
+            }
+        });
+
+        // Create external mesh pipeline (supports vertex colors)
+        this.externalMeshBindGroupLayout = this.device.createBindGroupLayout({
+            entries: [
+                { binding: 0, visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT, buffer: { type: 'uniform' } }
+            ]
+        });
+
+        const externalMeshPipelineLayout = this.device.createPipelineLayout({
+            bindGroupLayouts: [this.cameraBindGroupLayout, this.externalMeshBindGroupLayout]
+        });
+
+        this.externalMeshPipeline = this.device.createRenderPipeline({
+            layout: externalMeshPipelineLayout,
+            vertex: {
+                module: externalMeshShader.getModule(),
+                entryPoint: 'vertexMain',
+                buffers: [
+                    {
+                        arrayStride: 36, // 3*4 (position) + 3*4 (normal) + 3*4 (color)
+                        attributes: [
+                            { shaderLocation: 0, offset: 0, format: 'float32x3' },
+                            { shaderLocation: 1, offset: 12, format: 'float32x3' },
+                            { shaderLocation: 2, offset: 24, format: 'float32x3' }
+                        ]
+                    }
+                ]
+            },
+            fragment: {
+                module: externalMeshShader.getModule(),
                 entryPoint: 'fragmentMain',
                 targets: [{ format: this.webgpu.presentationFormat }]
             },
@@ -438,6 +859,19 @@ class Game {
         renderPass.setIndexBuffer(this.playerIndexBuffer, 'uint16');
         renderPass.drawIndexed(36); // Cube has 36 indices
 
+        // Draw spawned external meshes
+        for (const spawned of this.spawnedMeshes) {
+            this.drawExternalMesh(
+                renderPass,
+                spawned.name,
+                spawned.spawnId,
+                spawned.position,
+                spawned.color,
+                spawned.scale,
+                spawned.rotation
+            );
+        }
+
         renderPass.end();
 
         this.device.queue.submit([commandEncoder.finish()]);
@@ -471,4 +905,43 @@ document.addEventListener('DOMContentLoaded', async () => {
     }
     const game = new Game();
     await game.init(canvas);
+
+    // Set up mesh loader UI
+    const meshFileInput = document.getElementById('mesh-file-input') as HTMLInputElement;
+    const meshNameInput = document.getElementById('mesh-name-input') as HTMLInputElement;
+    const loadMeshBtn = document.getElementById('load-mesh-btn') as HTMLButtonElement;
+    const meshStatus = document.getElementById('mesh-status')!;
+
+    loadMeshBtn.addEventListener('click', async () => {
+        const file = meshFileInput.files?.[0];
+        const name = meshNameInput.value.trim() || 'custom_model';
+
+        if (!file) {
+            meshStatus.innerHTML = '<span style="color: #f88;">Please select a file</span>';
+            return;
+        }
+
+        const extension = file.name.split('.').pop()?.toLowerCase() as 'glb' | 'gltf';
+        if (extension !== 'glb' && extension !== 'gltf') {
+            meshStatus.innerHTML = '<span style="color: #f88;">Only .glb and .gltf files are supported</span>';
+            return;
+        }
+
+        meshStatus.innerHTML = '<span style="color: #ff8;">Loading...</span>';
+        loadMeshBtn.disabled = true;
+
+        try {
+            const data = await file.arrayBuffer();
+            await game.loadMeshFromFileData(data, name, extension);
+            meshStatus.innerHTML = `<span style="color: #8f8;">Loaded "${name}" successfully!</span>`;
+            game.updateMeshListUI();
+        } catch (error) {
+            meshStatus.innerHTML = `<span style="color: #f88;">Error: ${error instanceof Error ? error.message : 'Unknown error'}</span>`;
+        } finally {
+            loadMeshBtn.disabled = false;
+        }
+    });
+
+    // Update mesh list on initial load
+    game.updateMeshListUI();
 });

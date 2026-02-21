@@ -10,6 +10,7 @@ A browser-based 3D JRPG game using WebGPU with turn-based combat.
 - **Turn-Based Combat**: Attack, Defend, and Flee options
 - **Entity-Component-System (ECS)**: Modular game architecture
 - **Multiple Enemy Types**: Slime, Goblin, Skeleton, Dragon with different stats
+- **External 3D Model Loading**: Import GLB/GLTF models into your scene
 
 ## Quick Start
 
@@ -35,6 +36,8 @@ The dev server will run at `http://localhost:3000`
 - **S / Arrow Down**: Move backward
 - **A / Arrow Left**: Move left
 - **D / Arrow Right**: Move right
+- **Mouse Drag + Rotate camera around player
+- **Mouse Scroll**: Zoom in/out
 
 ## Gameplay
 
@@ -80,6 +83,8 @@ Jrpgai/
 │   │   └── InputManager.ts  # Keyboard input
 │   ├── geometry/
 │   │   └── MeshGenerator.ts # Mesh generation utilities
+│   ├── loader/
+│   │   └── GLTFLoader.ts   # GLB/GLTF model loader
 │   └── main.ts             # Entry point
 ├── package.json
 ├── tsconfig.json
@@ -128,6 +133,60 @@ this.enemies.set('new_enemy', {
 1. Add to `CombatActionType` enum in `src/combat/CombatSystem.ts`
 2. Add handler in `executePlayerAction()`
 3. Add UI button in `public/index.html`
+
+## Loading External 3D Models
+
+You can load external 3D models (GLB format recommended) into the game:
+
+### Using the In-Game UI
+
+1. Run the game with `npm run dev`
+2. Use the "Load 3D Model" panel in the top-right corner
+3. Select a `.glb` or `.gltf` file
+4. Enter a name for the model
+5. Click "Load Model"
+6. Click "Spawn" to place the model in the scene
+
+### Programmatically Loading Models
+
+```typescript
+import { loadMesh } from './loader/GLTFLoader.js';
+
+// Load a model from URL
+const meshes = await loadMesh('/models/my-model.glb');
+
+// Access the mesh data
+const mesh = meshes[0];
+console.log(`Loaded ${mesh.vertexCount} vertices`);
+```
+
+### Supported Formats
+
+- **GLB**: Binary GLTF (recommended, single file)
+- **GLTF**: JSON-based GLTF (with external buffers)
+
+### Limitations
+
+- Currently supports: POSITION and NORMAL attributes
+- Textures are not yet supported (models use vertex colors)
+- Draco compression is not supported
+
+### Drawing Loaded Meshes
+
+```typescript
+// Load and create GPU buffers
+await game.loadExternalMesh('/models/my-model.glb', 'my_model');
+
+// Draw the mesh
+game.drawExternalMesh(
+    renderPass,         // The render pass encoder
+    'my_model',        // Name of loaded mesh
+    [0, 0, 0],        // Position [x, y, z]
+    [1, 1, 1, 1],     // Color [r, g, b, a]
+    1.0,               // Scale
+    0                  // Rotation Y (radians)
+);
+```
 
 ## License
 

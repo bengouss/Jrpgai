@@ -10,6 +10,9 @@ export interface MeshData {
     indexCount: number;
 }
 
+// Re-export for convenience
+export type { MeshData };
+
 /**
  * Generate a quad (billboard sprite)
  */
