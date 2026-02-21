@@ -7,7 +7,28 @@ import { createGroundPlane, createCube, createTranslationMatrix, MeshData } from
 import { mat4 } from 'wgpu-matrix';
 import { loadMesh, parseGLB } from './loader/GLTFLoader.js';
 
-// Terrain shader for 3D ground plane
+// Lighting configuration (mutable for runtime adjustment)
+const LIGHT_CONFIG: {
+    ambientColor: [number, number, number];
+    ambientIntensity: number;
+    lightDirection: [number, number, number];
+    lightColor: [number, number, number];
+    lightIntensity: number;
+    shadowBias: number;
+    shadowNear: number;
+    shadowFar: number;
+} = {
+    ambientColor: [0.4, 0.45, 0.5],
+    ambientIntensity: 0.4,
+    lightDirection: [0.5, 1.0, 0.3],
+    lightColor: [1.0, 0.95, 0.9],
+    lightIntensity: 0.8,
+    shadowBias: 0.005,
+    shadowNear: 0.1,
+    shadowFar: 50.0,
+};
+
+// Terrain shader for 3D ground plane with ambient lighting
 const terrainShaderSource = `
 struct CameraUniforms {
     view: mat4x4<f32>,
@@ -24,13 +45,24 @@ struct TerrainUniforms {
     _padding3: f32,
 }
 
+// Light uniforms
+struct LightUniforms {
+    lightDir: vec3<f32>,
+    lightColor: vec3<f32>,
+    ambientColor: vec3<f32>,
+    ambientIntensity: f32,
+    lightIntensity: f32,
+}
+
 @group(0) @binding(0) var<uniform> camera: CameraUniforms;
 @group(1) @binding(0) var<uniform> terrain: TerrainUniforms;
+@group(2) @binding(0) var<uniform> light: LightUniforms;
 
 struct VertexOutput {
     @builtin(position) position: vec4<f32>,
     @location(0) normal: vec3<f32>,
-    @location(1) color: vec3<f32>,
+    @location(1) worldPos: vec3<f32>,
+    @location(2) color: vec3<f32>,
 }
 
 @vertex
@@ -45,6 +77,7 @@ fn vertexMain(
     let viewPos = camera.view * worldPos;
     output.position = camera.projection * viewPos;
     output.normal = normal;
+    output.worldPos = worldPos.xyz;
     output.color = color;
 
     return output;
@@ -52,15 +85,32 @@ fn vertexMain(
 
 @fragment
 fn fragmentMain(input: VertexOutput) -> @location(0) vec4<f32> {
-    let lightDir = normalize(vec3<f32>(0.5, 1.0, 0.3));
-    let ambient = 0.4;
-    let diffuse = max(dot(normalize(input.normal), lightDir), 0.0) * 0.6;
-    let lighting = ambient + diffuse;
-    return vec4<f32>(input.color * lighting, 1.0);
+    // Debug: return pure white to test rendering
+    return vec4<f32>(1.0, 1.0, 1.0, 1.0);
+
+    // Normal lighting (commented for debugging)
+    // let normal = normalize(input.normal);
+    // let lightDir = normalize(light.lightDir);
+
+    // // Ambient lighting (fills shadows and unlit areas)
+    // let ambient = light.ambientColor * light.ambientIntensity;
+
+    // // Diffuse lighting (directional)
+    // let NdotL = max(dot(normal, lightDir), 0.0);
+    // let diffuse = light.lightColor * NdotL * light.lightIntensity;
+
+    // // Combine lighting
+    // var lighting = ambient + diffuse;
+
+    // // Fallback for black/unlit areas - ensure minimum brightness
+    // let minLight = max(lighting.r, max(lighting.g, lighting.b));
+    // lighting = max(lighting, vec3<f32>(minLight, minLight, minLight));
+
+    // return vec4<f32>(input.color * lighting, 1.0);
 }
 `;
 
-// Simple cube shader for player
+// Simple cube shader for player with ambient lighting
 const cubeShaderSource = `
 struct CameraUniforms {
     view: mat4x4<f32>,
@@ -74,12 +124,23 @@ struct MeshUniforms {
     color: vec4<f32>,
 }
 
+// Light uniforms
+struct LightUniforms {
+    lightDir: vec3<f32>,
+    lightColor: vec3<f32>,
+    ambientColor: vec3<f32>,
+    ambientIntensity: f32,
+    lightIntensity: f32,
+}
+
 @group(0) @binding(0) var<uniform> camera: CameraUniforms;
 @group(1) @binding(0) var<uniform> mesh: MeshUniforms;
+@group(2) @binding(0) var<uniform> light: LightUniforms;
 
 struct VertexOutput {
     @builtin(position) position: vec4<f32>,
     @location(0) normal: vec3<f32>,
+    @location(1) worldPos: vec3<f32>,
 }
 
 @vertex
@@ -93,20 +154,39 @@ fn vertexMain(
     let viewPos = camera.view * worldPos;
     output.position = camera.projection * viewPos;
     output.normal = normal;
+    output.worldPos = worldPos.xyz;
 
     return output;
 }
 
 @fragment
 fn fragmentMain(input: VertexOutput) -> @location(0) vec4<f32> {
-    let lightDir = normalize(vec3<f32>(0.5, 1.0, 0.5));
-    let ambient = 0.3;
-    let diffuse = max(dot(normalize(input.normal), lightDir), 0.0) * 0.7;
-    return mesh.color * (ambient + diffuse);
+    // Debug: return pure white to verify shader works
+    return vec4<f32>(1.0, 1.0, 1.0, 1.0);
+
+    // Normal lighting code (commented for debugging)
+    // let normal = normalize(input.normal);
+    // let lightDir = normalize(light.lightDir);
+
+    // // Ambient lighting
+    // let ambient = light.ambientColor * light.ambientIntensity;
+
+    // // Diffuse lighting
+    // let NdotL = max(dot(normal, lightDir), 0.0);
+    // let diffuse = light.lightColor * NdotL * light.lightIntensity;
+
+    // // Combine with mesh color
+    // var lighting = ambient + diffuse;
+
+    // // Fallback for black/unlit areas
+    // let minLight = max(lighting.r, max(lighting.g, lighting.b));
+    // lighting = max(lighting, vec3<f32>(minLight, minLight, minLight));
+
+    // return mesh.color * vec4<f32>(lighting, 1.0);
 }
 `;
 
-// Shader for external loaded meshes with vertex colors
+// Shader for external loaded meshes with vertex colors and ambient lighting
 const externalMeshShaderSource = `
 struct CameraUniforms {
     view: mat4x4<f32>,
@@ -120,13 +200,24 @@ struct MeshUniforms {
     baseColor: vec4<f32>,
 }
 
+// Light uniforms
+struct LightUniforms {
+    lightDir: vec3<f32>,
+    lightColor: vec3<f32>,
+    ambientColor: vec3<f32>,
+    ambientIntensity: f32,
+    lightIntensity: f32,
+}
+
 @group(0) @binding(0) var<uniform> camera: CameraUniforms;
 @group(1) @binding(0) var<uniform> mesh: MeshUniforms;
+@group(2) @binding(0) var<uniform> light: LightUniforms;
 
 struct VertexOutput {
     @builtin(position) position: vec4<f32>,
     @location(0) normal: vec3<f32>,
-    @location(1) color: vec3<f32>,
+    @location(1) worldPos: vec3<f32>,
+    @location(2) color: vec3<f32>,
 }
 
 @vertex
@@ -141,6 +232,7 @@ fn vertexMain(
     let viewPos = camera.view * worldPos;
     output.position = camera.projection * viewPos;
     output.normal = normal;
+    output.worldPos = worldPos.xyz;
     output.color = color;
 
     return output;
@@ -148,11 +240,23 @@ fn vertexMain(
 
 @fragment
 fn fragmentMain(input: VertexOutput) -> @location(0) vec4<f32> {
-    let lightDir = normalize(vec3<f32>(0.5, 1.0, 0.3));
-    let ambient = 0.4;
-    let diffuse = max(dot(normalize(input.normal), lightDir), 0.0) * 0.6;
-    let lighting = ambient + diffuse;
+    let normal = normalize(input.normal);
+    let lightDir = normalize(light.lightDir);
+
+    // Ambient lighting
+    let ambient = light.ambientColor * light.ambientIntensity;
+
+    // Diffuse lighting
+    let NdotL = max(dot(normal, lightDir), 0.0);
+    let diffuse = light.lightColor * NdotL * light.lightIntensity;
+
+    // Combine lighting - ensure minimum brightness even with zero normals
+    var lighting = ambient + diffuse;
+    let minLight = max(lighting.r, max(lighting.g, lighting.b));
+    lighting = max(lighting, vec3<f32>(minLight, minLight, minLight));
+
     let finalColor = input.color * mesh.baseColor.rgb * lighting;
+
     return vec4<f32>(finalColor, mesh.baseColor.a);
 }
 `;
@@ -190,6 +294,11 @@ class Game {
     // External mesh pipeline
     private externalMeshPipeline: GPURenderPipeline;
     private externalMeshBindGroupLayout: GPUBindGroupLayout;
+
+    // Light uniforms (shared across all shaders)
+    private lightUniformsBuffer: GPUBuffer;
+    private lightBindGroupLayout: GPUBindGroupLayout;
+    private lightBindGroup: GPUBindGroup;
 
     private depthTexture: GPUTexture | null = null;
 
@@ -254,6 +363,14 @@ class Game {
             });
 
             console.log(`Loaded mesh "${name}" with ${mesh.vertexCount} vertices and ${mesh.indexCount} indices`);
+
+            // Debug: verify first few vertex values
+            const firstVertex = [
+                mesh.vertices[0], mesh.vertices[1], mesh.vertices[2],  // position
+                mesh.vertices[3], mesh.vertices[4], mesh.vertices[5],  // normal
+                mesh.vertices[6], mesh.vertices[7], mesh.vertices[8]   // color
+            ];
+            console.log(`First vertex data:`, firstVertex);
         } catch (error) {
             console.error(`Failed to load mesh from ${url}:`, error);
             throw error;
@@ -337,6 +454,7 @@ class Game {
         renderPass.setPipeline(this.externalMeshPipeline);
         renderPass.setBindGroup(0, this.cameraBindGroup);
         renderPass.setBindGroup(1, meshBindGroup);
+        renderPass.setBindGroup(2, this.lightBindGroup);
         renderPass.setVertexBuffer(0, mesh.vertexBuffer);
         renderPass.setIndexBuffer(mesh.indexBuffer, 'uint16');
         renderPass.drawIndexed(mesh.indexCount);
@@ -566,6 +684,35 @@ class Game {
         console.log('Player mesh reset to default cube');
     }
 
+    /**
+     * Update light uniforms from LIGHT_CONFIG
+     */
+    private updateLightUniforms(): void {
+        const lightData = new Float32Array(16); // 3 floats for lightDir + 3 for lightColor + 3 for ambientColor + 1 for ambientIntensity + 1 for lightIntensity + 5 padding
+        lightData.set(LIGHT_CONFIG.lightDirection, 0);
+        lightData.set(LIGHT_CONFIG.lightColor, 3);
+        lightData.set(LIGHT_CONFIG.ambientColor, 6);
+        lightData[9] = LIGHT_CONFIG.ambientIntensity;
+        lightData[10] = LIGHT_CONFIG.lightIntensity;
+        this.device.queue.writeBuffer(this.lightUniformsBuffer, 0, lightData);
+    }
+
+    /**
+     * Update ambient light intensity
+     */
+    updateAmbientIntensity(value: number): void {
+        LIGHT_CONFIG.ambientIntensity = value;
+        this.updateLightUniforms();
+    }
+
+    /**
+     * Update directional light intensity
+     */
+    updateLightIntensity(value: number): void {
+        LIGHT_CONFIG.lightIntensity = value;
+        this.updateLightUniforms();
+    }
+
     async init(canvas: HTMLCanvasElement): Promise<void> {
         try {
             await this.webgpu.initialize(canvas);
@@ -591,6 +738,13 @@ class Game {
         const cubeShader = loadShaderSync(this.device, cubeShaderSource);
         const externalMeshShader = loadShaderSync(this.device, externalMeshShaderSource);
 
+        // Create light bind group layout (shared by all shaders)
+        this.lightBindGroupLayout = this.device.createBindGroupLayout({
+            entries: [
+                { binding: 0, visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT, buffer: { type: 'uniform' } }
+            ]
+        });
+
         // Create terrain pipeline
         this.terrainBindGroupLayout = this.device.createBindGroupLayout({
             entries: [
@@ -599,7 +753,7 @@ class Game {
         });
 
         const terrainPipelineLayout = this.device.createPipelineLayout({
-            bindGroupLayouts: [this.cameraBindGroupLayout, this.terrainBindGroupLayout]
+            bindGroupLayouts: [this.cameraBindGroupLayout, this.terrainBindGroupLayout, this.lightBindGroupLayout]
         });
 
         this.terrainPipeline = this.device.createRenderPipeline({
@@ -625,7 +779,7 @@ class Game {
             },
             primitive: {
                 topology: 'triangle-list',
-                cullMode: 'back'
+                cullMode: 'none'  // Disable culling for debugging
             },
             depthStencil: {
                 depthWriteEnabled: true,
@@ -642,7 +796,7 @@ class Game {
         });
 
         const playerPipelineLayout = this.device.createPipelineLayout({
-            bindGroupLayouts: [this.cameraBindGroupLayout, this.playerBindGroupLayout]
+            bindGroupLayouts: [this.cameraBindGroupLayout, this.playerBindGroupLayout, this.lightBindGroupLayout]
         });
 
         this.playerPipeline = this.device.createRenderPipeline({
@@ -667,7 +821,7 @@ class Game {
             },
             primitive: {
                 topology: 'triangle-list',
-                cullMode: 'back'
+                cullMode: 'none'  // Disable culling for debugging
             },
             depthStencil: {
                 depthWriteEnabled: true,
@@ -684,7 +838,7 @@ class Game {
         });
 
         const externalMeshPipelineLayout = this.device.createPipelineLayout({
-            bindGroupLayouts: [this.cameraBindGroupLayout, this.externalMeshBindGroupLayout]
+            bindGroupLayouts: [this.cameraBindGroupLayout, this.externalMeshBindGroupLayout, this.lightBindGroupLayout]
         });
 
         this.externalMeshPipeline = this.device.createRenderPipeline({
@@ -710,7 +864,7 @@ class Game {
             },
             primitive: {
                 topology: 'triangle-list',
-                cullMode: 'back'
+                cullMode: 'none'  // Disable culling for debugging
             },
             depthStencil: {
                 depthWriteEnabled: true,
@@ -732,6 +886,23 @@ class Game {
                 { binding: 0, resource: { buffer: this.cameraUniformsBuffer } }
             ]
         });
+
+        // Create light uniforms buffer
+        this.lightUniformsBuffer = this.device.createBuffer({
+            size: 64, // 12 for lightDir + 12 for lightColor + 12 for ambientColor + 16 for ambient + light intensity + 12 padding
+            usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
+        });
+
+        // Create light bind group
+        this.lightBindGroup = this.device.createBindGroup({
+            layout: this.lightBindGroupLayout,
+            entries: [
+                { binding: 0, resource: { buffer: this.lightUniformsBuffer } }
+            ]
+        });
+
+        // Initialize light uniforms
+        this.updateLightUniforms();
 
         // Create terrain mesh
         const groundMesh = createGroundPlane(100, 20);
@@ -877,6 +1048,7 @@ class Game {
         renderPass.setPipeline(this.terrainPipeline);
         renderPass.setBindGroup(0, this.cameraBindGroup);
         renderPass.setBindGroup(1, terrainBindGroup);
+        renderPass.setBindGroup(2, this.lightBindGroup);
         renderPass.setVertexBuffer(0, this.terrainVertexBuffer);
         renderPass.setIndexBuffer(this.terrainIndexBuffer, 'uint16');
         renderPass.drawIndexed(6 * 20 * 20); // Ground plane has 20x20 segments
@@ -913,6 +1085,7 @@ class Game {
             renderPass.setPipeline(this.playerPipeline);
             renderPass.setBindGroup(0, this.cameraBindGroup);
             renderPass.setBindGroup(1, playerBindGroup);
+            renderPass.setBindGroup(2, this.lightBindGroup);
             renderPass.setVertexBuffer(0, this.playerVertexBuffer);
             renderPass.setIndexBuffer(this.playerIndexBuffer, 'uint16');
             renderPass.drawIndexed(36); // Cube has 36 indices
@@ -1003,4 +1176,20 @@ document.addEventListener('DOMContentLoaded', async () => {
 
     // Update mesh list on initial load
     game.updateMeshListUI();
+
+    // Set up light controls
+    const ambientSlider = document.getElementById('ambient-slider') as HTMLInputElement;
+    const lightSlider = document.getElementById('light-slider') as HTMLInputElement;
+    const ambientValue = document.getElementById('ambient-value')!;
+    const lightValue = document.getElementById('light-value')!;
+
+    ambientSlider.addEventListener('input', () => {
+        ambientValue.textContent = ambientSlider.value;
+        game.updateAmbientIntensity(parseFloat(ambientSlider.value));
+    });
+
+    lightSlider.addEventListener('input', () => {
+        lightValue.textContent = lightSlider.value;
+        game.updateLightIntensity(parseFloat(lightSlider.value));
+    });
 });
