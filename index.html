@@ -1,0 +1,271 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>JRPG WebGPU Game</title>
+    <style>
+        * {
+            margin: 0;
+            padding: 0;
+            box-sizing: border-box;
+        }
+
+        body {
+            background: #000;
+            overflow: hidden;
+            font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
+        }
+
+        #game-container {
+            position: relative;
+            width: 100vw;
+            height: 100vh;
+        }
+
+        #game-canvas {
+            width: 100%;
+            height: 100%;
+            display: block;
+        }
+
+        #ui-overlay {
+            position: absolute;
+            top: 0;
+            left: 0;
+            width: 100%;
+            height: 100%;
+            pointer-events: none;
+        }
+
+        #webgpu-error {
+            display: none;
+            position: absolute;
+            top: 50%;
+            left: 50%;
+            transform: translate(-50%, -50%);
+            background: rgba(255, 100, 100, 0.9);
+            padding: 20px;
+            border-radius: 10px;
+            text-align: center;
+            color: white;
+            max-width: 500px;
+        }
+
+        #webgpu-error h2 {
+            margin-bottom: 10px;
+        }
+
+        .ui-element {
+            pointer-events: auto;
+        }
+
+        #combat-ui {
+            display: none;
+            position: absolute;
+            bottom: 20px;
+            left: 50%;
+            transform: translateX(-50%);
+            background: rgba(0, 0, 0, 0.85);
+            padding: 20px;
+            border-radius: 10px;
+            border: 2px solid #4a4;
+            min-width: 400px;
+            color: white;
+        }
+
+        #combat-ui h3 {
+            margin-bottom: 5px;
+            color: #afa;
+        }
+
+        .character-info {
+            margin-bottom: 15px;
+        }
+
+        .health-bar {
+            width: 100%;
+            height: 20px;
+            background: #333;
+            border: 1px solid #666;
+            border-radius: 3px;
+            margin: 5px 0;
+            overflow: hidden;
+        }
+
+        .health-fill {
+            height: 100%;
+            background: linear-gradient(to right, #f00, #ff0, #0f0);
+            transition: width 0.3s ease;
+        }
+
+        .health-text {
+            font-size: 12px;
+            color: #888;
+        }
+
+        .combat-menu {
+            display: flex;
+            justify-content: center;
+            gap: 10px;
+            margin-top: 15px;
+        }
+
+        .combat-menu button {
+            background: #4a4;
+            border: none;
+            color: white;
+            padding: 12px 24px;
+            border-radius: 5px;
+            cursor: pointer;
+            font-size: 16px;
+            transition: background 0.2s;
+        }
+
+        .combat-menu button:hover:not(:disabled) {
+            background: #5b5;
+        }
+
+        .combat-menu button:disabled {
+            background: #333;
+            cursor: not-allowed;
+        }
+
+        #combat-message {
+            text-align: center;
+            margin-bottom: 15px;
+            padding: 10px;
+            background: rgba(255, 255, 255, 0.1);
+            border-radius: 5px;
+            min-height: 40px;
+        }
+
+        #loading {
+            position: absolute;
+            top: 50%;
+            left: 50%;
+            transform: translate(-50%, -50%);
+            color: white;
+            font-size: 24px;
+        }
+
+        #world-ui {
+            position: absolute;
+            top: 10px;
+            left: 10px;
+            color: white;
+            background: rgba(0, 0, 0, 0.6);
+            padding: 10px;
+            border-radius: 5px;
+            font-size: 14px;
+        }
+
+        #victory-screen, #defeat-screen {
+            display: none;
+            position: absolute;
+            top: 50%;
+            left: 50%;
+            transform: translate(-50%, -50%);
+            background: rgba(0, 0, 0, 0.9);
+            padding: 40px;
+            border-radius: 10px;
+            text-align: center;
+            color: white;
+            border: 3px solid;
+        }
+
+        #victory-screen {
+            border-color: #0f0;
+        }
+
+        #defeat-screen {
+            border-color: #f00;
+        }
+
+        #victory-screen h2, #defeat-screen h2 {
+            font-size: 32px;
+            margin-bottom: 20px;
+        }
+
+        #victory-screen button, #defeat-screen button {
+            background: #4a4;
+            border: none;
+            color: white;
+            padding: 15px 30px;
+            border-radius: 5px;
+            cursor: pointer;
+            font-size: 18px;
+        }
+
+        #defeat-screen button {
+            background: #a44;
+        }
+    </style>
+</head>
+<body>
+    <div id="game-container">
+        <canvas id="game-canvas"></canvas>
+
+        <div id="ui-overlay">
+            <!-- World UI -->
+            <div id="world-ui">
+                <div>Use WASD or Arrow Keys to move</div>
+                <div>Walk in grass to encounter enemies!</div>
+            </div>
+
+            <!-- Combat UI -->
+            <div id="combat-ui" class="ui-element">
+                <div id="combat-message">Battle started!</div>
+
+                <div class="character-info" id="enemy-info">
+                    <h3 id="enemy-name">Enemy</h3>
+                    <div class="health-bar">
+                        <div class="health-fill" id="enemy-health" style="width: 100%"></div>
+                    </div>
+                    <div class="health-text" id="enemy-health-text">100/100</div>
+                </div>
+
+                <div class="character-info" id="player-info">
+                    <h3>Player</h3>
+                    <div class="health-bar">
+                        <div class="health-fill" id="player-health" style="width: 100%"></div>
+                    </div>
+                    <div class="health-text" id="player-health-text">100/100</div>
+                </div>
+
+                <div class="combat-menu">
+                    <button id="attack-btn">Attack</button>
+                    <button id="defend-btn">Defend</button>
+                    <button id="flee-btn">Flee</button>
+                </div>
+            </div>
+
+            <!-- Victory Screen -->
+            <div id="victory-screen" class="ui-element">
+                <h2>Victory!</h2>
+                <p>You defeated the enemy!</p>
+                <button id="continue-btn">Continue</button>
+            </div>
+
+            <!-- Defeat Screen -->
+            <div id="defeat-screen" class="ui-element">
+                <h2>Defeat...</h2>
+                <p>You were defeated!</p>
+                <button id="retry-btn">Retry</button>
+            </div>
+
+            <!-- Loading indicator -->
+            <div id="loading">Loading...</div>
+
+            <!-- WebGPU error message -->
+            <div id="webgpu-error">
+                <h2>WebGPU Not Supported</h2>
+                <p>Your browser does not support WebGPU.</p>
+                <p>Please use Chrome 113+, Edge 113+, Firefox 141+, or Safari 18+.</p>
+            </div>
+        </div>
+    </div>
+
+    <script type="module" src="/src/main.ts"></script>
+</body>
+</html>
