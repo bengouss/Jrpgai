@@ -1461,14 +1461,24 @@ class Game {
             }
             modelMatrix = mat4.scale(modelMatrix, [spawned.scale, spawned.scale, spawned.scale]);
 
+            // Use the existing uniform buffer for this spawned mesh
+            let shadowMeshBuffer = this.externalMeshUniforms.get(spawned.spawnId);
+            if (!shadowMeshBuffer) {
+                shadowMeshBuffer = this.device.createBuffer({
+                    size: 128,
+                    usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
+                });
+                this.externalMeshUniforms.set(spawned.spawnId, shadowMeshBuffer);
+            }
+
             const shadowMeshData = new Float32Array(32);
             shadowMeshData.set(modelMatrix, 0);
-            this.device.queue.writeBuffer(this.playerUniformsBuffer, 0, shadowMeshData);
+            this.device.queue.writeBuffer(shadowMeshBuffer, 0, shadowMeshData);
 
             const shadowMeshBindGroup = this.device.createBindGroup({
                 layout: this.externalMeshBindGroupLayout,
                 entries: [
-                    { binding: 0, resource: { buffer: this.playerUniformsBuffer } }
+                    { binding: 0, resource: { buffer: shadowMeshBuffer } }
                 ]
             });
 
