@@ -45,13 +45,18 @@ struct TerrainUniforms {
     _padding3: f32,
 }
 
-// Light uniforms
+// Light uniforms (std140 layout)
 struct LightUniforms {
     lightDir: vec3<f32>,
+    _pad1: f32,
     lightColor: vec3<f32>,
+    _pad2: f32,
     ambientColor: vec3<f32>,
+    _pad3: f32,
     ambientIntensity: f32,
     lightIntensity: f32,
+    _pad4: f32,
+    _pad5: f32,
 }
 
 @group(0) @binding(0) var<uniform> camera: CameraUniforms;
@@ -85,28 +90,24 @@ fn vertexMain(
 
 @fragment
 fn fragmentMain(input: VertexOutput) -> @location(0) vec4<f32> {
-    // Debug: return pure white to test rendering
-    return vec4<f32>(1.0, 1.0, 1.0, 1.0);
+    let normal = normalize(input.normal);
+    let lightDir = normalize(light.lightDir);
 
-    // Normal lighting (commented for debugging)
-    // let normal = normalize(input.normal);
-    // let lightDir = normalize(light.lightDir);
+    // Ambient lighting (fills shadows and unlit areas)
+    let ambient = light.ambientColor * light.ambientIntensity;
 
-    // // Ambient lighting (fills shadows and unlit areas)
-    // let ambient = light.ambientColor * light.ambientIntensity;
+    // Diffuse lighting (directional)
+    let NdotL = max(dot(normal, lightDir), 0.0);
+    let diffuse = light.lightColor * NdotL * light.lightIntensity;
 
-    // // Diffuse lighting (directional)
-    // let NdotL = max(dot(normal, lightDir), 0.0);
-    // let diffuse = light.lightColor * NdotL * light.lightIntensity;
+    // Combine lighting
+    var lighting = ambient + diffuse;
 
-    // // Combine lighting
-    // var lighting = ambient + diffuse;
+    // Fallback for black/unlit areas - ensure minimum brightness
+    let minLight = max(lighting.r, max(lighting.g, lighting.b));
+    lighting = max(lighting, vec3<f32>(minLight, minLight, minLight));
 
-    // // Fallback for black/unlit areas - ensure minimum brightness
-    // let minLight = max(lighting.r, max(lighting.g, lighting.b));
-    // lighting = max(lighting, vec3<f32>(minLight, minLight, minLight));
-
-    // return vec4<f32>(input.color * lighting, 1.0);
+    return vec4<f32>(input.color * lighting, 1.0);
 }
 `;
 
@@ -124,13 +125,18 @@ struct MeshUniforms {
     color: vec4<f32>,
 }
 
-// Light uniforms
+// Light uniforms (std140 layout)
 struct LightUniforms {
     lightDir: vec3<f32>,
+    _pad1: f32,
     lightColor: vec3<f32>,
+    _pad2: f32,
     ambientColor: vec3<f32>,
+    _pad3: f32,
     ambientIntensity: f32,
     lightIntensity: f32,
+    _pad4: f32,
+    _pad5: f32,
 }
 
 @group(0) @binding(0) var<uniform> camera: CameraUniforms;
@@ -161,28 +167,24 @@ fn vertexMain(
 
 @fragment
 fn fragmentMain(input: VertexOutput) -> @location(0) vec4<f32> {
-    // Debug: return pure white to verify shader works
-    return vec4<f32>(1.0, 1.0, 1.0, 1.0);
+    let normal = normalize(input.normal);
+    let lightDir = normalize(light.lightDir);
 
-    // Normal lighting code (commented for debugging)
-    // let normal = normalize(input.normal);
-    // let lightDir = normalize(light.lightDir);
+    // Ambient lighting
+    let ambient = light.ambientColor * light.ambientIntensity;
 
-    // // Ambient lighting
-    // let ambient = light.ambientColor * light.ambientIntensity;
+    // Diffuse lighting
+    let NdotL = max(dot(normal, lightDir), 0.0);
+    let diffuse = light.lightColor * NdotL * light.lightIntensity;
 
-    // // Diffuse lighting
-    // let NdotL = max(dot(normal, lightDir), 0.0);
-    // let diffuse = light.lightColor * NdotL * light.lightIntensity;
+    // Combine with mesh color
+    var lighting = ambient + diffuse;
 
-    // // Combine with mesh color
-    // var lighting = ambient + diffuse;
+    // Fallback for black/unlit areas
+    let minLight = max(lighting.r, max(lighting.g, lighting.b));
+    lighting = max(lighting, vec3<f32>(minLight, minLight, minLight));
 
-    // // Fallback for black/unlit areas
-    // let minLight = max(lighting.r, max(lighting.g, lighting.b));
-    // lighting = max(lighting, vec3<f32>(minLight, minLight, minLight));
-
-    // return mesh.color * vec4<f32>(lighting, 1.0);
+    return mesh.color * vec4<f32>(lighting, 1.0);
 }
 `;
 
@@ -200,13 +202,18 @@ struct MeshUniforms {
     baseColor: vec4<f32>,
 }
 
-// Light uniforms
+// Light uniforms (std140 layout)
 struct LightUniforms {
     lightDir: vec3<f32>,
+    _pad1: f32,
     lightColor: vec3<f32>,
+    _pad2: f32,
     ambientColor: vec3<f32>,
+    _pad3: f32,
     ambientIntensity: f32,
     lightIntensity: f32,
+    _pad4: f32,
+    _pad5: f32,
 }
 
 @group(0) @binding(0) var<uniform> camera: CameraUniforms;
@@ -688,12 +695,22 @@ class Game {
      * Update light uniforms from LIGHT_CONFIG
      */
     private updateLightUniforms(): void {
-        const lightData = new Float32Array(16); // 3 floats for lightDir + 3 for lightColor + 3 for ambientColor + 1 for ambientIntensity + 1 for lightIntensity + 5 padding
+        // WGSL std140 layout requires 16-byte alignment for vec3s
+        const lightData = new Float32Array(16); // 64 bytes total
+        // lightDir: offset 0, needs 4-float alignment (16 bytes)
         lightData.set(LIGHT_CONFIG.lightDirection, 0);
-        lightData.set(LIGHT_CONFIG.lightColor, 3);
-        lightData.set(LIGHT_CONFIG.ambientColor, 6);
-        lightData[9] = LIGHT_CONFIG.ambientIntensity;
-        lightData[10] = LIGHT_CONFIG.lightIntensity;
+        lightData[3] = 0; // padding
+        // lightColor: offset 4, needs 4-float alignment (16 bytes)
+        lightData.set(LIGHT_CONFIG.lightColor, 4);
+        lightData[7] = 0; // padding
+        // ambientColor: offset 8, needs 4-float alignment (16 bytes)
+        lightData.set(LIGHT_CONFIG.ambientColor, 8);
+        lightData[11] = 0; // padding
+        // ambientIntensity: offset 12
+        lightData[12] = LIGHT_CONFIG.ambientIntensity;
+        // lightIntensity: offset 13
+        lightData[13] = LIGHT_CONFIG.lightIntensity;
+        // padding at 14-15
         this.device.queue.writeBuffer(this.lightUniformsBuffer, 0, lightData);
     }
 
@@ -888,8 +905,16 @@ class Game {
         });
 
         // Create light uniforms buffer
+        // WGSL std140 layout:
+        // - lightDir: vec3 (12 bytes) + 4 bytes padding = 16 bytes offset 0
+        // - lightColor: vec3 (12 bytes) + 4 bytes padding = 16 bytes offset 16
+        // - ambientColor: vec3 (12 bytes) + 4 bytes padding = 16 bytes offset 32
+        // - ambientIntensity: float = 4 bytes offset 48
+        // - lightIntensity: float = 4 bytes offset 52
+        // - padding: 8 bytes = 8 bytes offset 56
+        // Total: 64 bytes (16 floats)
         this.lightUniformsBuffer = this.device.createBuffer({
-            size: 64, // 12 for lightDir + 12 for lightColor + 12 for ambientColor + 16 for ambient + light intensity + 12 padding
+            size: 64,
             usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
         });
 
