@@ -309,6 +309,11 @@ class Game {
         const playerPos = this.player.getPosition();
         this.camera.followPlayer(playerPos.x, playerPos.z);
 
+        // Add wheel event listener for zoom
+        canvas.addEventListener('wheel', (e) => {
+            this.input.setWheelDelta(e.deltaY * 0.01);
+        }, { passive: true });
+
         // Hide loading screen
         document.getElementById('loading')!.style.display = 'none';
 
@@ -336,6 +341,20 @@ class Game {
             // Update camera to follow player
             const playerPos = this.player.getPosition();
             this.camera.followPlayer(playerPos.x, playerPos.z);
+        }
+
+        // Handle camera orbit with mouse drag
+        if (this.input.isDragging()) {
+            const mouseDelta = this.input.getMouseDelta();
+            if (mouseDelta.x !== 0 || mouseDelta.y !== 0) {
+                this.camera.orbit(mouseDelta.x, mouseDelta.y);
+            }
+        }
+
+        // Handle zoom with mouse wheel
+        const wheelDelta = this.input.getWheelDelta();
+        if (wheelDelta !== 0) {
+            this.camera.zoom(wheelDelta);
         }
     }
 
