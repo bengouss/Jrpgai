@@ -1,16 +1,19 @@
-# WebGPU Pokémon-Style Game Boilerplate
+# WebGPU 3D RPG with Shadow Mapping
 
-A browser-based 3D JRPG game using WebGPU with turn-based combat.
+A browser-based 3D JRPG game using WebGPU with real-time shadow mapping.
 
 ## Features
 
 - **WebGPU Rendering**: Modern GPU-accelerated 3D graphics
+- **Real-Time Shadow Mapping**: Directional light shadows with PCF-style sampling
+- **Dynamic Lighting System**: Ambient and directional lighting with adjustable intensities
 - **3D World Navigation**: WASD/Arrow key movement in a 3D environment
 - **Random Encounter System**: Zone-based enemy encounters with configurable rates
 - **Turn-Based Combat**: Attack, Defend, and Flee options
 - **Entity-Component-System (ECS)**: Modular game architecture
 - **Multiple Enemy Types**: Slime, Goblin, Skeleton, Dragon with different stats
 - **External 3D Model Loading**: Import GLB/GLTF models into your scene
+- **Player Character Customization**: Replace default cube with loaded 3D models
 
 ## Quick Start
 
@@ -36,7 +39,7 @@ The dev server will run at `http://localhost:3000`
 - **S / Arrow Down**: Move backward
 - **A / Arrow Left**: Move left
 - **D / Arrow Right**: Move right
-- **Mouse Drag + Rotate camera around player
+- **Mouse Drag**: Rotate camera around player
 - **Mouse Scroll**: Zoom in/out
 
 ## Gameplay
@@ -48,47 +51,101 @@ The dev server will run at `http://localhost:3000`
    - **Defend**: Reduce incoming damage
    - **Flee**: Attempt to escape (50% success rate)
 
+## Lighting System
+
+The game features a configurable lighting system with ambient and directional components:
+
+### Light Configuration
+
+```typescript
+const LIGHT_CONFIG = {
+    ambientColor: [0.4, 0.45, 0.5],      // Ambient light color (bluish-gray)
+    ambientIntensity: 0.4,                    // Ambient light brightness
+    lightDirection: [-0.5, 1.0, -0.3],     // Directional light direction
+    lightColor: [1.0, 0.95, 0.9],           // Directional light color (warm white)
+    lightIntensity: 0.8,                       // Directional light brightness
+    shadowBias: 0.001,                        // Shadow depth bias for avoiding acne
+    shadowNear: 1.0,                          // Shadow near clipping plane
+    shadowFar: 100.0,                         // Shadow far clipping plane
+};
+```
+
+### Runtime Lighting Controls
+
+Use the UI sliders in the top-right corner:
+- **Ambient Intensity**: Controls the fill light (0.0 - 1.0)
+- **Light Intensity**: Controls directional light brightness (0.0 - 2.0)
+
+## Shadow Mapping Implementation
+
+The shadow system uses a two-pass rendering approach:
+
+### Shadow Pass
+
+1. Render the scene from the light's perspective to a 2048x2048 depth texture
+2. Only depth values are written (no color output)
+3. All objects (terrain, player, spawned meshes) are rendered
+
+### Main Render Pass
+
+1. Render the scene from the camera's perspective
+2. Each fragment samples the shadow map using `textureSampleCompare`
+3. If the fragment is behind the shadow map depth, it's in shadow
+4. Shadowed areas receive only 15% of the directional light (ambient light remains full)
+
+### Shadow Shader Details
+
+```wgsl
+// Transform shadow position to NDC
+let shadowNDC = input.shadowPos.xyz / input.shadowPos.w;
+
+// Transform to shadow UV space (flip Y for depth texture)
+let shadowUV = shadowNDC.xy * vec2<f32>(0.5, -0.5) + vec2<f32>(0.5, 0.5);
+let shadowDepthRef = shadowNDC.z - light.shadowBias;
+
+// PCF-style comparison sampling
+let inShadow = textureSampleCompare(shadowMap, shadowSampler, shadowUV, shadowDepthRef);
+
+// Apply shadow factor to lighting
+shadowFactor = inShadow * 0.85 + 0.15; // 15% light when in shadow
+```
+
+### Light Camera Configuration
+
+```typescript
+// Fixed light position for consistent shadows
+const lightPosition = [-20, 40, -20];
+
+// Look-at matrix focused on origin
+const lightViewMatrix = mat4.lookAt(lightPosition, [0, 0, 0], [0, 1, 0]);
+
+// Perspective projection for shadow mapping
+const lightProjMatrix = mat4.perspective(Math.PI / 3, 1, 1.0, 100.0);
+```
+
 ## Project Structure
 
 ```
 Jrpgai/
-├── public/
-│   └── index.html          # Game HTML with combat UI
-├── src/
-│   ├── core/
-│   │   ├── WebGPU.ts       # WebGPU initialization
-│   │   └── Shader.ts       # Shader loader
-│   ├── render/
-│   │   ├── Camera.ts        # 3D camera controller
-│   │   ├── Renderer.ts     # Main render loop
-│   │   └── Pipeline.ts      # Render pipelines
-│   ├── shaders/
-│   │   ├── sprite.wgsl     # Sprite billboard shader
-│   │   ├── terrain.wgsl    # Terrain/world shader
-│   │   └── combat.wgsl     # Combat scene shader
-│   ├── game/
-│   │   ├── Components.ts    # ECS components
-│   │   ├── Entity.ts        # Entity class
-│   │   └── World.ts         # Entity management
-│   ├── player/
-│   │   └── Player.ts        # Player character
-│   ├── enemy/
-│   │   └── Enemy.ts         # Enemy data and instances
-│   ├── encounter/
-│   │   └── RandomEncounter.ts # Encounter system
-│   ├── combat/
-│   │   ├── CombatSystem.ts  # Combat logic
-│   │   └── CombatUI.ts     # Combat UI
-│   ├── input/
-│   │   └── InputManager.ts  # Keyboard input
-│   ├── geometry/
-│   │   └── MeshGenerator.ts # Mesh generation utilities
-│   ├── loader/
-│   │   └── GLTFLoader.ts   # GLB/GLTF model loader
-│   └── main.ts             # Entry point
+├── index.html            # Game HTML with combat UI and lighting controls
 ├── package.json
 ├── tsconfig.json
-└── vite.config.ts
+├── vite.config.ts
+└── src/
+    ├── main.ts             # Entry point with all shader definitions
+    ├── core/
+    │   ├── WebGPU.ts       # WebGPU initialization
+    │   └── Shader.ts       # Shader loader
+    ├── render/
+    │   └── Camera.ts        # 3D camera controller
+    ├── player/
+    │   └── Player.ts        # Player character
+    ├── input/
+    │   └── InputManager.ts  # Keyboard input
+    ├── geometry/
+    │   └── MeshGenerator.ts # Mesh generation utilities
+    └── loader/
+        └── GLTFLoader.ts   # GLB/GLTF model loader
 ```
 
 ## Browser Support
@@ -128,15 +185,31 @@ this.enemies.set('new_enemy', {
 });
 ```
 
-### Adding New Combat Actions
+### Adjusting Shadow Quality
 
-1. Add to `CombatActionType` enum in `src/combat/CombatSystem.ts`
-2. Add handler in `executePlayerAction()`
-3. Add UI button in `public/index.html`
+To change shadow resolution, modify the shadow texture size in `src/main.ts`:
+
+```typescript
+this.shadowTexture = this.device.createTexture({
+    size: [2048, 2048], // Increase for sharper shadows (e.g., 4096)
+    format: 'depth24plus',
+    usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST,
+});
+```
+
+### Adjusting Light Position
+
+To change shadow direction, modify the light view matrix in `src/main.ts`:
+
+```typescript
+this.lightViewMatrix = mat4.lookAt(
+    [x, y, z],  // Light position
+    [0, 0, 0],   // Target position
+    [0, 1, 0]     // Up vector
+) as Float32Array;
+```
 
 ## Loading External 3D Models
-
-You can load external 3D models (GLB format recommended) into the game:
 
 ### Using the In-Game UI
 
@@ -146,6 +219,7 @@ You can load external 3D models (GLB format recommended) into the game:
 4. Enter a name for the model
 5. Click "Load Model"
 6. Click "Spawn" to place the model in the scene
+7. Click "Player" to replace the default player character
 
 ### Programmatically Loading Models
 
@@ -157,7 +231,7 @@ const meshes = await loadMesh('/models/my-model.glb');
 
 // Access the mesh data
 const mesh = meshes[0];
-console.log(`Loaded ${mesh.vertexCount} vertices`);
+console.log(`Loaded ${mesh.vertexCount} vertices and ${mesh.indexCount} indices`);
 ```
 
 ### Supported Formats
@@ -171,21 +245,43 @@ console.log(`Loaded ${mesh.vertexCount} vertices`);
 - Textures are not yet supported (models use vertex colors)
 - Draco compression is not supported
 
-### Drawing Loaded Meshes
+## Technical Details
 
-```typescript
-// Load and create GPU buffers
-await game.loadExternalMesh('/models/my-model.glb', 'my_model');
+### WGSL Shader Structure
 
-// Draw the mesh
-game.drawExternalMesh(
-    renderPass,         // The render pass encoder
-    'my_model',        // Name of loaded mesh
-    [0, 0, 0],        // Position [x, y, z]
-    [1, 1, 1, 1],     // Color [r, g, b, a]
-    1.0,               // Scale
-    0                  // Rotation Y (radians)
-);
+The game uses three main shader types:
+
+1. **Terrain Shader**: Renders the ground plane with vertex colors
+2. **Cube Shader**: Renders the player cube
+3. **External Mesh Shader**: Renders loaded GLTF/GLB models
+
+Each shader includes:
+- Light uniform bind group (light parameters, shadow matrices, sampler, shadow map)
+- Shadow position calculation in vertex shader
+- Shadow sampling in fragment shader using `textureSampleCompare`
+
+### Buffer Layout (std140)
+
+The light uniforms buffer uses std140 layout for proper GPU alignment:
+
+```wgsl
+struct LightUniforms {
+    lightDir: vec3<f32>,      // 0-11 bytes
+    _pad1: f32,                // 12-15 bytes
+    lightColor: vec3<f32>,     // 16-27 bytes
+    _pad2: f32,                // 28-31 bytes
+    ambientColor: vec3<f32>,   // 32-43 bytes
+    _pad3: f32,                // 44-47 bytes
+    ambientIntensity: f32,       // 48-51 bytes
+    lightIntensity: f32,         // 52-55 bytes
+    _pad4: f32,                // 56-59 bytes
+    _pad5: f32,                // 60-63 bytes
+    shadowBias: f32,            // 64-67 bytes
+    _pad6: f32,                // 68-71 bytes
+    _pad7: f32,                // 72-75 bytes
+    lightViewMatrix: mat4x4<f32>, // 76-139 bytes
+    lightProjMatrix: mat4x4<f32>, // 140-203 bytes
+}
 ```
 
 ## License

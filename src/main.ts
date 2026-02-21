@@ -20,15 +20,15 @@ const LIGHT_CONFIG: {
 } = {
     ambientColor: [0.4, 0.45, 0.5],
     ambientIntensity: 0.4,
-    lightDirection: [0.5, 1.0, 0.3],
+    lightDirection: [-0.5, 1.0, -0.3], // Adjusted for better shadow coverage
     lightColor: [1.0, 0.95, 0.9],
     lightIntensity: 0.8,
-    shadowBias: 0.005,
-    shadowNear: 0.1,
-    shadowFar: 50.0,
+    shadowBias: 0.001, // Reduced bias for sharper shadows
+    shadowNear: 1.0, // Increased near plane
+    shadowFar: 100.0, // Increased far plane for larger coverage
 };
 
-// Terrain shader for 3D ground plane with ambient lighting
+// Terrain shader for 3D ground plane with ambient lighting and shadows
 const terrainShaderSource = `
 struct CameraUniforms {
     view: mat4x4<f32>,
@@ -57,17 +57,25 @@ struct LightUniforms {
     lightIntensity: f32,
     _pad4: f32,
     _pad5: f32,
+    shadowBias: f32,
+    _pad6: f32,
+    _pad7: f32,
+    lightViewMatrix: mat4x4<f32>,
+    lightProjMatrix: mat4x4<f32>,
 }
 
 @group(0) @binding(0) var<uniform> camera: CameraUniforms;
 @group(1) @binding(0) var<uniform> terrain: TerrainUniforms;
 @group(2) @binding(0) var<uniform> light: LightUniforms;
+@group(2) @binding(1) var shadowSampler: sampler_comparison;
+@group(2) @binding(2) var shadowMap: texture_depth_2d;
 
 struct VertexOutput {
     @builtin(position) position: vec4<f32>,
     @location(0) normal: vec3<f32>,
     @location(1) worldPos: vec3<f32>,
     @location(2) color: vec3<f32>,
+    @location(3) shadowPos: vec4<f32>,
 }
 
 @vertex
@@ -85,6 +93,10 @@ fn vertexMain(
     output.worldPos = worldPos.xyz;
     output.color = color;
 
+    // Compute shadow map position
+    let shadowClipPos = light.lightProjMatrix * light.lightViewMatrix * worldPos;
+    output.shadowPos = shadowClipPos;
+
     return output;
 }
 
@@ -96,12 +108,29 @@ fn fragmentMain(input: VertexOutput) -> @location(0) vec4<f32> {
     // Ambient lighting (fills shadows and unlit areas)
     let ambient = light.ambientColor * light.ambientIntensity;
 
+    // Shadow calculation using PCF-like approach
+    var shadowFactor = 1.0;
+    let shadowNDC = input.shadowPos.xyz / input.shadowPos.w;
+
+    // Use derivative to compute ddx/ddy for uniform control flow
+    let ddxShadow = dpdx(shadowNDC.xyz);
+    let ddyShadow = dpdy(shadowNDC.xyz);
+
+    // Simple shadow sampling with bias
+    let shadowUV = shadowNDC.xy * vec2<f32>(0.5, -0.5) + vec2<f32>(0.5, 0.5);
+    let shadowDepthRef = shadowNDC.z - light.shadowBias;
+
+    // Use textureSampleCompare which is valid for comparison samplers
+    let inShadow = textureSampleCompare(shadowMap, shadowSampler, shadowUV, shadowDepthRef);
+    // inShadow is 0.0 if in shadow, 1.0 if lit (reversed due to 'less' comparison)
+    shadowFactor = inShadow * 0.85 + 0.15; // Only 15% light when in shadow
+
     // Diffuse lighting (directional)
     let NdotL = max(dot(normal, lightDir), 0.0);
     let diffuse = light.lightColor * NdotL * light.lightIntensity;
 
-    // Combine lighting
-    var lighting = ambient + diffuse;
+    // Combine lighting with shadow factor
+    var lighting = ambient + diffuse * shadowFactor;
 
     // Fallback for black/unlit areas - ensure minimum brightness
     let minLight = max(lighting.r, max(lighting.g, lighting.b));
@@ -111,7 +140,7 @@ fn fragmentMain(input: VertexOutput) -> @location(0) vec4<f32> {
 }
 `;
 
-// Simple cube shader for player with ambient lighting
+// Simple cube shader for player with ambient lighting and shadows
 const cubeShaderSource = `
 struct CameraUniforms {
     view: mat4x4<f32>,
@@ -137,16 +166,24 @@ struct LightUniforms {
     lightIntensity: f32,
     _pad4: f32,
     _pad5: f32,
+    shadowBias: f32,
+    _pad6: f32,
+    _pad7: f32,
+    lightViewMatrix: mat4x4<f32>,
+    lightProjMatrix: mat4x4<f32>,
 }
 
 @group(0) @binding(0) var<uniform> camera: CameraUniforms;
 @group(1) @binding(0) var<uniform> mesh: MeshUniforms;
 @group(2) @binding(0) var<uniform> light: LightUniforms;
+@group(2) @binding(1) var shadowSampler: sampler_comparison;
+@group(2) @binding(2) var shadowMap: texture_depth_2d;
 
 struct VertexOutput {
     @builtin(position) position: vec4<f32>,
     @location(0) normal: vec3<f32>,
     @location(1) worldPos: vec3<f32>,
+    @location(2) shadowPos: vec4<f32>,
 }
 
 @vertex
@@ -162,6 +199,10 @@ fn vertexMain(
     output.normal = normal;
     output.worldPos = worldPos.xyz;
 
+    // Compute shadow map position
+    let shadowClipPos = light.lightProjMatrix * light.lightViewMatrix * worldPos;
+    output.shadowPos = shadowClipPos;
+
     return output;
 }
 
@@ -173,12 +214,25 @@ fn fragmentMain(input: VertexOutput) -> @location(0) vec4<f32> {
     // Ambient lighting
     let ambient = light.ambientColor * light.ambientIntensity;
 
+    // Shadow calculation using comparison sampling
+    var shadowFactor = 1.0;
+    let shadowNDC = input.shadowPos.xyz / input.shadowPos.w;
+
+    // Transform to shadow UV space
+    let shadowUV = shadowNDC.xy * vec2<f32>(0.5, -0.5) + vec2<f32>(0.5, 0.5);
+    let shadowDepthRef = shadowNDC.z - light.shadowBias;
+
+    // Use textureSampleCompare for PCF-style shadow
+    let inShadow = textureSampleCompare(shadowMap, shadowSampler, shadowUV, shadowDepthRef);
+    // inShadow is 0.0 if in shadow, 1.0 if lit (reversed due to 'less' comparison)
+    shadowFactor = inShadow * 0.7 + 0.3;
+
     // Diffuse lighting
     let NdotL = max(dot(normal, lightDir), 0.0);
     let diffuse = light.lightColor * NdotL * light.lightIntensity;
 
-    // Combine with mesh color
-    var lighting = ambient + diffuse;
+    // Combine with mesh color and shadow
+    var lighting = ambient + diffuse * shadowFactor;
 
     // Fallback for black/unlit areas
     let minLight = max(lighting.r, max(lighting.g, lighting.b));
@@ -188,7 +242,7 @@ fn fragmentMain(input: VertexOutput) -> @location(0) vec4<f32> {
 }
 `;
 
-// Shader for external loaded meshes with vertex colors and ambient lighting
+// Shader for external loaded meshes with vertex colors, ambient lighting and shadows
 const externalMeshShaderSource = `
 struct CameraUniforms {
     view: mat4x4<f32>,
@@ -214,17 +268,25 @@ struct LightUniforms {
     lightIntensity: f32,
     _pad4: f32,
     _pad5: f32,
+    shadowBias: f32,
+    _pad6: f32,
+    _pad7: f32,
+    lightViewMatrix: mat4x4<f32>,
+    lightProjMatrix: mat4x4<f32>,
 }
 
 @group(0) @binding(0) var<uniform> camera: CameraUniforms;
 @group(1) @binding(0) var<uniform> mesh: MeshUniforms;
 @group(2) @binding(0) var<uniform> light: LightUniforms;
+@group(2) @binding(1) var shadowSampler: sampler_comparison;
+@group(2) @binding(2) var shadowMap: texture_depth_2d;
 
 struct VertexOutput {
     @builtin(position) position: vec4<f32>,
     @location(0) normal: vec3<f32>,
     @location(1) worldPos: vec3<f32>,
     @location(2) color: vec3<f32>,
+    @location(3) shadowPos: vec4<f32>,
 }
 
 @vertex
@@ -242,6 +304,10 @@ fn vertexMain(
     output.worldPos = worldPos.xyz;
     output.color = color;
 
+    // Compute shadow map position
+    let shadowClipPos = light.lightProjMatrix * light.lightViewMatrix * worldPos;
+    output.shadowPos = shadowClipPos;
+
     return output;
 }
 
@@ -253,18 +319,76 @@ fn fragmentMain(input: VertexOutput) -> @location(0) vec4<f32> {
     // Ambient lighting
     let ambient = light.ambientColor * light.ambientIntensity;
 
+    // Shadow calculation using comparison sampling
+    var shadowFactor = 1.0;
+    let shadowNDC = input.shadowPos.xyz / input.shadowPos.w;
+
+    // Transform to shadow UV space
+    let shadowUV = shadowNDC.xy * vec2<f32>(0.5, -0.5) + vec2<f32>(0.5, 0.5);
+    let shadowDepthRef = shadowNDC.z - light.shadowBias;
+
+    // Use textureSampleCompare for PCF-style shadow
+    let inShadow = textureSampleCompare(shadowMap, shadowSampler, shadowUV, shadowDepthRef);
+    // inShadow is 0.0 if in shadow, 1.0 if lit (reversed due to 'less' comparison)
+    shadowFactor = inShadow * 0.7 + 0.3;
+
     // Diffuse lighting
     let NdotL = max(dot(normal, lightDir), 0.0);
     let diffuse = light.lightColor * NdotL * light.lightIntensity;
 
-    // Combine lighting - ensure minimum brightness even with zero normals
-    var lighting = ambient + diffuse;
+    // Combine lighting with shadow factor
+    var lighting = ambient + diffuse * shadowFactor;
+
+    // Fallback for black/unlit areas
     let minLight = max(lighting.r, max(lighting.g, lighting.b));
     lighting = max(lighting, vec3<f32>(minLight, minLight, minLight));
 
     let finalColor = input.color * mesh.baseColor.rgb * lighting;
 
     return vec4<f32>(finalColor, mesh.baseColor.a);
+}
+`;
+
+// Shadow pass shader - renders depth only from light perspective
+const shadowPassShaderSource = `
+struct ShadowUniforms {
+    view: mat4x4<f32>,
+    projection: mat4x4<f32>,
+    _padding1: f32,
+    _padding2: f32,
+}
+
+struct MeshUniforms {
+    model: mat4x4<f32>,
+    _padding: f32,
+    _padding2: f32,
+    _padding3: f32,
+    _padding4: f32,
+}
+
+@group(0) @binding(0) var<uniform> shadowCamera: ShadowUniforms;
+@group(1) @binding(0) var<uniform> mesh: MeshUniforms;
+
+struct VertexOutput {
+    @builtin(position) position: vec4<f32>,
+}
+
+@vertex
+fn vertexMain(
+    @location(0) position: vec3<f32>
+) -> VertexOutput {
+    var output: VertexOutput;
+
+    let worldPos = mesh.model * vec4<f32>(position, 1.0);
+    let viewPos = shadowCamera.view * worldPos;
+    output.position = shadowCamera.projection * viewPos;
+
+    return output;
+}
+
+@fragment
+fn fragmentMain() -> @location(0) f32 {
+    return 1.0; // Not used, just need depth
 }
 `;
 
@@ -306,6 +430,25 @@ class Game {
     private lightUniformsBuffer: GPUBuffer;
     private lightBindGroupLayout: GPUBindGroupLayout;
     private lightBindGroup: GPUBindGroup;
+
+    // Shadow mapping resources
+    private shadowTexture: GPUTexture;
+    private shadowSampler: GPUSampler;
+    private shadowBindGroupLayout: GPUBindGroupLayout;
+    private shadowBindGroup: GPUBindGroup;
+
+    // Shadow pass pipelines (depth-only from light perspective)
+    private shadowTerrainPipeline: GPURenderPipeline;
+    private shadowPlayerPipeline: GPURenderPipeline;
+    private shadowExternalMeshPipeline: GPURenderPipeline;
+
+    // Light view/projection matrices for shadows
+    private lightViewMatrix: Float32Array;
+    private lightProjMatrix: Float32Array;
+
+    // Shadow camera uniforms buffer
+    private shadowCameraUniformsBuffer: GPUBuffer;
+    private shadowCameraBindGroupLayout: GPUBindGroupLayout;
 
     private depthTexture: GPUTexture | null = null;
 
@@ -694,23 +837,31 @@ class Game {
     /**
      * Update light uniforms from LIGHT_CONFIG
      */
-    private updateLightUniforms(): void {
+    private updateLightUniforms(lightViewMatrix: Float32Array, lightProjMatrix: Float32Array): void {
         // WGSL std140 layout requires 16-byte alignment for vec3s
-        const lightData = new Float32Array(16); // 64 bytes total
-        // lightDir: offset 0, needs 4-float alignment (16 bytes)
+        // New struct with shadow matrices: 16 + 4 (shadow bias + padding) + 64 (mat4 + mat4) = 84 floats = 336 bytes
+        const lightData = new Float32Array(84);
+        // lightDir: offset 0-2, padding at 3
         lightData.set(LIGHT_CONFIG.lightDirection, 0);
-        lightData[3] = 0; // padding
-        // lightColor: offset 4, needs 4-float alignment (16 bytes)
+        lightData[3] = 0;
+        // lightColor: offset 4-6, padding at 7
         lightData.set(LIGHT_CONFIG.lightColor, 4);
-        lightData[7] = 0; // padding
-        // ambientColor: offset 8, needs 4-float alignment (16 bytes)
+        lightData[7] = 0;
+        // ambientColor: offset 8-10, padding at 11
         lightData.set(LIGHT_CONFIG.ambientColor, 8);
-        lightData[11] = 0; // padding
+        lightData[11] = 0;
         // ambientIntensity: offset 12
         lightData[12] = LIGHT_CONFIG.ambientIntensity;
         // lightIntensity: offset 13
         lightData[13] = LIGHT_CONFIG.lightIntensity;
         // padding at 14-15
+        // shadowBias: offset 16
+        lightData[16] = LIGHT_CONFIG.shadowBias;
+        // padding at 17-19
+        // lightViewMatrix: offset 20-35
+        lightData.set(lightViewMatrix, 20);
+        // lightProjMatrix: offset 36-51
+        lightData.set(lightProjMatrix, 36);
         this.device.queue.writeBuffer(this.lightUniformsBuffer, 0, lightData);
     }
 
@@ -719,7 +870,7 @@ class Game {
      */
     updateAmbientIntensity(value: number): void {
         LIGHT_CONFIG.ambientIntensity = value;
-        this.updateLightUniforms();
+        this.updateLightUniforms(this.lightViewMatrix, this.lightProjMatrix);
     }
 
     /**
@@ -727,7 +878,7 @@ class Game {
      */
     updateLightIntensity(value: number): void {
         LIGHT_CONFIG.lightIntensity = value;
-        this.updateLightUniforms();
+        this.updateLightUniforms(this.lightViewMatrix, this.lightProjMatrix);
     }
 
     async init(canvas: HTMLCanvasElement): Promise<void> {
@@ -758,7 +909,9 @@ class Game {
         // Create light bind group layout (shared by all shaders)
         this.lightBindGroupLayout = this.device.createBindGroupLayout({
             entries: [
-                { binding: 0, visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT, buffer: { type: 'uniform' } }
+                { binding: 0, visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT, buffer: { type: 'uniform' } },
+                { binding: 1, visibility: GPUShaderStage.FRAGMENT, sampler: { type: 'comparison' } },
+                { binding: 2, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'depth', viewDimension: '2d' } }
             ]
         });
 
@@ -904,30 +1057,181 @@ class Game {
             ]
         });
 
-        // Create light uniforms buffer
-        // WGSL std140 layout:
-        // - lightDir: vec3 (12 bytes) + 4 bytes padding = 16 bytes offset 0
-        // - lightColor: vec3 (12 bytes) + 4 bytes padding = 16 bytes offset 16
-        // - ambientColor: vec3 (12 bytes) + 4 bytes padding = 16 bytes offset 32
-        // - ambientIntensity: float = 4 bytes offset 48
-        // - lightIntensity: float = 4 bytes offset 52
-        // - padding: 8 bytes = 8 bytes offset 56
-        // Total: 64 bytes (16 floats)
+        // Create light uniforms buffer (updated for shadows)
+        // WGSL std140 layout with matrices:
+        // - lightDir, lightColor, ambientColor, intensities, padding: 16 floats (64 bytes)
+        // - shadowBias + padding: 4 floats (16 bytes)
+        // - lightViewMatrix: 16 floats (64 bytes)
+        // - lightProjMatrix: 16 floats (64 bytes)
+        // Total: 52 floats = 208 bytes... wait, need to recalculate
+        // Actually: vec3+padded=4 floats each, 3 vec3s=12 floats, +2 floats=14, +3 padding=17, +1 float=18, +1 float=19, +padding=20, +shadowBias=21, +padding=24, +32 floats for matrices = 56 floats = 224 bytes
         this.lightUniformsBuffer = this.device.createBuffer({
-            size: 64,
+            size: 336,
             usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
+        });
+
+        // Create shadow map texture (2048x2048 depth)
+        this.shadowTexture = this.device.createTexture({
+            size: [2048, 2048],
+            format: 'depth24plus',
+            usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST,
+        });
+
+        // Create shadow sampler
+        this.shadowSampler = this.device.createSampler({
+            compare: 'less',
+            minFilter: 'linear',
+            magFilter: 'linear',
         });
 
         // Create light bind group
         this.lightBindGroup = this.device.createBindGroup({
             layout: this.lightBindGroupLayout,
             entries: [
-                { binding: 0, resource: { buffer: this.lightUniformsBuffer } }
+                { binding: 0, resource: { buffer: this.lightUniformsBuffer } },
+                { binding: 1, resource: this.shadowSampler },
+                { binding: 2, resource: this.shadowTexture.createView() }
             ]
         });
 
+        // Initialize light view/projection matrices
+        // Light position high up and offset for good shadow coverage
+        const lightDist = 50;
+        this.lightViewMatrix = mat4.lookAt(
+            [-20, 40, -20], // Fixed light position for consistent shadows
+            [0, 0, 0], // look at origin
+            [0, 1, 0]  // up
+        ) as Float32Array;
+        this.lightProjMatrix = mat4.perspective(
+            Math.PI / 3,  // 60 degree FOV for wider coverage
+            1,  // square shadow map
+            LIGHT_CONFIG.shadowNear,
+            LIGHT_CONFIG.shadowFar
+        ) as Float32Array;
+
         // Initialize light uniforms
-        this.updateLightUniforms();
+        this.updateLightUniforms(this.lightViewMatrix, this.lightProjMatrix);
+
+        // Create shadow pass shader
+        const shadowPassShader = loadShaderSync(this.device, shadowPassShaderSource);
+
+        // Create shadow camera bind group layout
+        this.shadowCameraBindGroupLayout = this.device.createBindGroupLayout({
+            entries: [
+                { binding: 0, visibility: GPUShaderStage.VERTEX, buffer: { type: 'uniform' } }
+            ]
+        });
+
+        // Create shadow camera uniforms buffer
+        this.shadowCameraUniformsBuffer = this.device.createBuffer({
+            size: 144, // 64 for view + 64 for projection + 16 padding
+            usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
+        });
+
+        // Create shadow terrain pipeline
+        const shadowTerrainPipelineLayout = this.device.createPipelineLayout({
+            bindGroupLayouts: [this.shadowCameraBindGroupLayout, this.terrainBindGroupLayout]
+        });
+
+        this.shadowTerrainPipeline = this.device.createRenderPipeline({
+            layout: shadowTerrainPipelineLayout,
+            vertex: {
+                module: shadowPassShader.getModule(),
+                entryPoint: 'vertexMain',
+                buffers: [
+                    {
+                        arrayStride: 36, // 3*4 (position) + 3*4 (normal) + 3*4 (color)
+                        attributes: [
+                            { shaderLocation: 0, offset: 0, format: 'float32x3' }
+                        ]
+                    }
+                ]
+            },
+            fragment: {
+                module: shadowPassShader.getModule(),
+                entryPoint: 'fragmentMain',
+                targets: [] // No color output, depth only
+            },
+            primitive: {
+                topology: 'triangle-list',
+                cullMode: 'back'
+            },
+            depthStencil: {
+                depthWriteEnabled: true,
+                depthCompare: 'less',
+                format: 'depth24plus'
+            }
+        });
+
+        // Create shadow player pipeline
+        const shadowPlayerPipelineLayout = this.device.createPipelineLayout({
+            bindGroupLayouts: [this.shadowCameraBindGroupLayout, this.playerBindGroupLayout]
+        });
+
+        this.shadowPlayerPipeline = this.device.createRenderPipeline({
+            layout: shadowPlayerPipelineLayout,
+            vertex: {
+                module: shadowPassShader.getModule(),
+                entryPoint: 'vertexMain',
+                buffers: [
+                    {
+                        arrayStride: 24, // 3 floats for position + 3 floats for normal
+                        attributes: [
+                            { shaderLocation: 0, offset: 0, format: 'float32x3' }
+                        ]
+                    }
+                ]
+            },
+            fragment: {
+                module: shadowPassShader.getModule(),
+                entryPoint: 'fragmentMain',
+                targets: []
+            },
+            primitive: {
+                topology: 'triangle-list',
+                cullMode: 'back'
+            },
+            depthStencil: {
+                depthWriteEnabled: true,
+                depthCompare: 'less',
+                format: 'depth24plus'
+            }
+        });
+
+        // Create shadow external mesh pipeline
+        const shadowExternalMeshPipelineLayout = this.device.createPipelineLayout({
+            bindGroupLayouts: [this.shadowCameraBindGroupLayout, this.externalMeshBindGroupLayout]
+        });
+
+        this.shadowExternalMeshPipeline = this.device.createRenderPipeline({
+            layout: shadowExternalMeshPipelineLayout,
+            vertex: {
+                module: shadowPassShader.getModule(),
+                entryPoint: 'vertexMain',
+                buffers: [
+                    {
+                        arrayStride: 36,
+                        attributes: [
+                            { shaderLocation: 0, offset: 0, format: 'float32x3' }
+                        ]
+                    }
+                ]
+            },
+            fragment: {
+                module: shadowPassShader.getModule(),
+                entryPoint: 'fragmentMain',
+                targets: []
+            },
+            primitive: {
+                topology: 'triangle-list',
+                cullMode: 'back'
+            },
+            depthStencil: {
+                depthWriteEnabled: true,
+                depthCompare: 'less',
+                format: 'depth24plus'
+            }
+        });
 
         // Create terrain mesh
         const groundMesh = createGroundPlane(100, 20);
@@ -1047,6 +1351,138 @@ class Game {
 
         const commandEncoder = this.device.createCommandEncoder();
 
+        // ========== SHADOW PASS ==========
+        // Render scene from light's perspective to shadow map
+        const shadowCameraData = new Float32Array(36);
+        shadowCameraData.set(this.lightViewMatrix, 0);
+        shadowCameraData.set(this.lightProjMatrix, 16);
+        this.device.queue.writeBuffer(this.shadowCameraUniformsBuffer, 0, shadowCameraData);
+
+        const shadowPass = commandEncoder.beginRenderPass({
+            colorAttachments: [], // No color output
+            depthStencilAttachment: {
+                view: this.shadowTexture.createView(),
+                depthClearValue: 1.0,
+                depthLoadOp: 'clear',
+                depthStoreOp: 'store'
+            }
+        });
+
+        // Draw terrain to shadow map
+        const shadowTerrainBindGroup = this.device.createBindGroup({
+            layout: this.terrainBindGroupLayout,
+            entries: [
+                { binding: 0, resource: { buffer: this.terrainUniformsBuffer } }
+            ]
+        });
+
+        const shadowCameraBindGroup = this.device.createBindGroup({
+            layout: this.shadowCameraBindGroupLayout,
+            entries: [
+                { binding: 0, resource: { buffer: this.shadowCameraUniformsBuffer } }
+            ]
+        });
+
+        shadowPass.setPipeline(this.shadowTerrainPipeline);
+        shadowPass.setBindGroup(0, shadowCameraBindGroup);
+        shadowPass.setBindGroup(1, shadowTerrainBindGroup);
+        shadowPass.setVertexBuffer(0, this.terrainVertexBuffer);
+        shadowPass.setIndexBuffer(this.terrainIndexBuffer, 'uint16');
+        shadowPass.drawIndexed(6 * 20 * 20);
+
+        // Draw player to shadow map
+        const playerPos = this.player.getPosition();
+        if (this.playerMeshName) {
+            // Draw player mesh to shadow
+            let playerModel = mat4.identity();
+            playerModel = mat4.translate(playerModel, [playerPos.x, playerPos.y, playerPos.z]);
+            playerModel = mat4.scale(playerModel, [this.playerScale, this.playerScale, this.playerScale]);
+            if (this.playerRotation !== 0) {
+                playerModel = mat4.rotate(playerModel, [0, 1, 0], this.playerRotation);
+            }
+
+            const shadowPlayerData = new Float32Array(32);
+            shadowPlayerData.set(playerModel, 0);
+            this.device.queue.writeBuffer(this.playerUniformsBuffer, 0, shadowPlayerData);
+
+            const shadowPlayerBindGroup = this.device.createBindGroup({
+                layout: this.playerBindGroupLayout,
+                entries: [
+                    { binding: 0, resource: { buffer: this.playerUniformsBuffer } }
+                ]
+            });
+
+            shadowPass.setPipeline(this.shadowExternalMeshPipeline);
+            const mesh = this.loadedMeshes.get(this.playerMeshName);
+            if (mesh) {
+                shadowPass.setBindGroup(0, shadowCameraBindGroup);
+                const shadowPlayerMeshBindGroup = this.device.createBindGroup({
+                    layout: this.externalMeshBindGroupLayout,
+                    entries: [
+                        { binding: 0, resource: { buffer: this.playerUniformsBuffer } }
+                    ]
+                });
+                shadowPass.setBindGroup(1, shadowPlayerMeshBindGroup);
+                shadowPass.setVertexBuffer(0, mesh.vertexBuffer);
+                shadowPass.setIndexBuffer(mesh.indexBuffer, 'uint16');
+                shadowPass.drawIndexed(mesh.indexCount);
+            }
+        } else {
+            // Draw player cube to shadow
+            const playerModel = createTranslationMatrix(playerPos.x, playerPos.y, playerPos.z);
+            const shadowPlayerData = new Float32Array(32);
+            shadowPlayerData.set(playerModel, 0);
+            this.device.queue.writeBuffer(this.playerUniformsBuffer, 0, shadowPlayerData);
+
+            const shadowPlayerBindGroup = this.device.createBindGroup({
+                layout: this.playerBindGroupLayout,
+                entries: [
+                    { binding: 0, resource: { buffer: this.playerUniformsBuffer } }
+                ]
+            });
+
+            shadowPass.setPipeline(this.shadowPlayerPipeline);
+            shadowPass.setBindGroup(0, shadowCameraBindGroup);
+            shadowPass.setBindGroup(1, shadowPlayerBindGroup);
+            shadowPass.setVertexBuffer(0, this.playerVertexBuffer);
+            shadowPass.setIndexBuffer(this.playerIndexBuffer, 'uint16');
+            shadowPass.drawIndexed(36);
+        }
+
+        // Draw spawned meshes to shadow map
+        for (const spawned of this.spawnedMeshes) {
+            const mesh = this.loadedMeshes.get(spawned.name);
+            if (!mesh) continue;
+
+            let modelMatrix = mat4.identity();
+            modelMatrix = mat4.translate(modelMatrix, spawned.position);
+            if (spawned.rotation !== 0) {
+                modelMatrix = mat4.rotate(modelMatrix, [0, 1, 0], spawned.rotation);
+            }
+            modelMatrix = mat4.scale(modelMatrix, [spawned.scale, spawned.scale, spawned.scale]);
+
+            const shadowMeshData = new Float32Array(32);
+            shadowMeshData.set(modelMatrix, 0);
+            this.device.queue.writeBuffer(this.playerUniformsBuffer, 0, shadowMeshData);
+
+            const shadowMeshBindGroup = this.device.createBindGroup({
+                layout: this.externalMeshBindGroupLayout,
+                entries: [
+                    { binding: 0, resource: { buffer: this.playerUniformsBuffer } }
+                ]
+            });
+
+            shadowPass.setPipeline(this.shadowExternalMeshPipeline);
+            shadowPass.setBindGroup(0, shadowCameraBindGroup);
+            shadowPass.setBindGroup(1, shadowMeshBindGroup);
+            shadowPass.setVertexBuffer(0, mesh.vertexBuffer);
+            shadowPass.setIndexBuffer(mesh.indexBuffer, 'uint16');
+            shadowPass.drawIndexed(mesh.indexCount);
+        }
+
+        shadowPass.end();
+
+        // ========== MAIN RENDER PASS ==========
         const renderPass = commandEncoder.beginRenderPass({
             colorAttachments: [{
                 view: this.context.getCurrentTexture().createView(),
@@ -1079,8 +1515,6 @@ class Game {
         renderPass.drawIndexed(6 * 20 * 20); // Ground plane has 20x20 segments
 
         // Draw player (use loaded mesh if set, otherwise default cube)
-        const playerPos = this.player.getPosition();
-
         if (this.playerMeshName) {
             // Draw player using loaded external mesh
             this.drawExternalMesh(
