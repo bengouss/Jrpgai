@@ -196,6 +196,11 @@ class Game {
     // Store loaded external meshes
     private loadedMeshes: Map<string, { vertexBuffer: GPUBuffer; indexBuffer: GPUBuffer; indexCount: number }> = new Map();
 
+    // Player mesh - can be the default cube or a loaded mesh
+    private playerMeshName: string | null = null; // null = use default cube
+    private playerScale: number = 0.05; // Scale for loaded player model
+    private playerRotation: number = 0; // Player rotation
+
     constructor() {
         this.webgpu = new WebGPU();
         this.camera = new Camera();
@@ -434,10 +439,13 @@ class Game {
             return;
         }
 
+        const isPlayerMesh = (name: string) => this.playerMeshName === name;
+
         meshList.innerHTML = names.map(name => `
             <div class="mesh-item">
                 <span class="mesh-name">${name}</span>
                 <div>
+                    <button class="mesh-btn player-btn ${isPlayerMesh(name) ? 'active' : ''}" data-name="${name}">Player</button>
                     <button class="mesh-btn spawn-btn" data-name="${name}">Spawn</button>
                     <button class="mesh-btn" data-name="${name}">Remove</button>
                 </div>
@@ -445,6 +453,21 @@ class Game {
         `).join('');
 
         // Add event listeners
+        meshList.querySelectorAll('.player-btn').forEach(btn => {
+            btn.addEventListener('click', (e) => {
+                e.stopPropagation();
+                const name = btn.getAttribute('data-name');
+                if (name) {
+                    if (this.playerMeshName === name) {
+                        this.resetPlayerMesh();
+                    } else {
+                        this.setPlayerMesh(name, 0.05);
+                    }
+                    this.updateMeshListUI();
+                }
+            });
+        });
+
         meshList.querySelectorAll('.spawn-btn').forEach(btn => {
             btn.addEventListener('click', (e) => {
                 e.stopPropagation();
@@ -455,7 +478,7 @@ class Game {
             });
         });
 
-        meshList.querySelectorAll('.mesh-btn:not(.spawn-btn)').forEach(btn => {
+        meshList.querySelectorAll('.mesh-btn:not(.spawn-btn):not(.player-btn)').forEach(btn => {
             btn.addEventListener('click', (e) => {
                 e.stopPropagation();
                 const name = btn.getAttribute('data-name');
@@ -519,6 +542,28 @@ class Game {
         }
         this.externalMeshUniforms.clear();
         this.spawnedMeshes = [];
+    }
+
+    /**
+     * Set player to use a loaded mesh instead of default cube
+     */
+    setPlayerMesh(name: string, scale: number = 0.05): void {
+        if (this.hasMesh(name)) {
+            this.playerMeshName = name;
+            this.playerScale = scale;
+            console.log(`Player mesh set to "${name}" with scale ${scale}`);
+        } else {
+            console.warn(`Mesh "${name}" not loaded`);
+        }
+    }
+
+    /**
+     * Reset player to default cube
+     */
+    resetPlayerMesh(): void {
+        this.playerMeshName = null;
+        this.playerScale = 1;
+        console.log('Player mesh reset to default cube');
     }
 
     async init(canvas: HTMLCanvasElement): Promise<void> {
@@ -804,14 +849,6 @@ class Game {
         terrainData[16] = time;
         this.device.queue.writeBuffer(this.terrainUniformsBuffer, 0, terrainData);
 
-        // Update player uniforms
-        const playerPos = this.player.getPosition();
-        const playerModel = createTranslationMatrix(playerPos.x, playerPos.y, playerPos.z);
-        const playerData = new Float32Array(32);
-        playerData.set(playerModel, 0);
-        playerData.set([0.2, 0.6, 1.0, 1.0], 16); // Blue color for player
-        this.device.queue.writeBuffer(this.playerUniformsBuffer, 0, playerData);
-
         const commandEncoder = this.device.createCommandEncoder();
 
         const renderPass = commandEncoder.beginRenderPass({
@@ -844,20 +881,42 @@ class Game {
         renderPass.setIndexBuffer(this.terrainIndexBuffer, 'uint16');
         renderPass.drawIndexed(6 * 20 * 20); // Ground plane has 20x20 segments
 
-        // Draw player
-        const playerBindGroup = this.device.createBindGroup({
-            layout: this.playerBindGroupLayout,
-            entries: [
-                { binding: 0, resource: { buffer: this.playerUniformsBuffer } }
-            ]
-        });
+        // Draw player (use loaded mesh if set, otherwise default cube)
+        const playerPos = this.player.getPosition();
 
-        renderPass.setPipeline(this.playerPipeline);
-        renderPass.setBindGroup(0, this.cameraBindGroup);
-        renderPass.setBindGroup(1, playerBindGroup);
-        renderPass.setVertexBuffer(0, this.playerVertexBuffer);
-        renderPass.setIndexBuffer(this.playerIndexBuffer, 'uint16');
-        renderPass.drawIndexed(36); // Cube has 36 indices
+        if (this.playerMeshName) {
+            // Draw player using loaded external mesh
+            this.drawExternalMesh(
+                renderPass,
+                this.playerMeshName,
+                'player',
+                [playerPos.x, playerPos.y, playerPos.z],
+                [1, 1, 1, 1], // White color
+                this.playerScale,
+                this.playerRotation
+            );
+        } else {
+            // Draw player using default cube
+            const playerModel = createTranslationMatrix(playerPos.x, playerPos.y, playerPos.z);
+            const playerData = new Float32Array(32);
+            playerData.set(playerModel, 0);
+            playerData.set([0.2, 0.6, 1.0, 1.0], 16); // Blue color for player
+            this.device.queue.writeBuffer(this.playerUniformsBuffer, 0, playerData);
+
+            const playerBindGroup = this.device.createBindGroup({
+                layout: this.playerBindGroupLayout,
+                entries: [
+                    { binding: 0, resource: { buffer: this.playerUniformsBuffer } }
+                ]
+            });
+
+            renderPass.setPipeline(this.playerPipeline);
+            renderPass.setBindGroup(0, this.cameraBindGroup);
+            renderPass.setBindGroup(1, playerBindGroup);
+            renderPass.setVertexBuffer(0, this.playerVertexBuffer);
+            renderPass.setIndexBuffer(this.playerIndexBuffer, 'uint16');
+            renderPass.drawIndexed(36); // Cube has 36 indices
+        }
 
         // Draw spawned external meshes
         for (const spawned of this.spawnedMeshes) {
